@@ -1,0 +1,172 @@
+"""Store-scoped read-only FastAPI routes."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from backend.app.postgres_mutation_service import PostgresOperationalMutationService
+from backend.app.schemas import (
+    CreateOrderRequest,
+    ErrorResponse,
+    InventoryItemResponse,
+    InventoryResponse,
+    MenuAvailabilityItemResponse,
+    MenuAvailabilityResponse,
+    OrderResponse,
+    PurchaseOrderResponse,
+    PurchaseOrdersResponse,
+    ReceiptResponse,
+)
+from backend.app.service import OperationalStateService
+from fastapi import APIRouter, Header
+
+
+def create_router(
+    service: OperationalStateService | PostgresOperationalMutationService,
+) -> APIRouter:
+    router = APIRouter(tags=["store operations"])
+    errors = {404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}}
+
+    @router.get(
+        "/stores/{store_id}/inventory",
+        response_model=InventoryResponse,
+        responses=errors,
+        summary="Read current Store inventory",
+    )
+    def inventory(store_id: str) -> InventoryResponse:
+        return InventoryResponse(
+            store_id=store_id,
+            items=[
+                InventoryItemResponse(
+                    ingredient_id=item.ingredient_id,
+                    ingredient_name=item.ingredient_name,
+                    quantity=str(item.quantity),
+                    unit=item.unit,
+                )
+                for item in service.inventory_for(store_id)
+            ],
+        )
+
+    @router.get(
+        "/stores/{store_id}/menu-availability",
+        response_model=MenuAvailabilityResponse,
+        responses=errors,
+        summary="Read one-serving menu availability for a Store",
+        description=(
+            "A menu is available only when every Recipe/BOM ingredient has "
+            "enough current inventory for one serving."
+        ),
+    )
+    def menu_availability(store_id: str) -> MenuAvailabilityResponse:
+        return MenuAvailabilityResponse(
+            store_id=store_id,
+            menus=[
+                MenuAvailabilityItemResponse(
+                    menu_id=item.menu_id,
+                    name=item.name,
+                    unit_price=item.unit_price,
+                    available=item.available,
+                )
+                for item in service.menu_availability_for(store_id)
+            ],
+        )
+
+    @router.get(
+        "/stores/{store_id}/purchase-orders",
+        response_model=PurchaseOrdersResponse,
+        responses=errors,
+        summary="Read Runtime purchase orders for a Store",
+    )
+    def purchase_orders(store_id: str) -> PurchaseOrdersResponse:
+        return PurchaseOrdersResponse(
+            store_id=store_id,
+            purchase_orders=[
+                PurchaseOrderResponse(
+                    purchase_order_id=item.purchase_order_id,
+                    supplier_id=item.supplier_id,
+                    ingredient_id=item.ingredient_id,
+                    ordered_quantity=str(item.ordered_quantity),
+                    unit=item.unit,
+                    ordered_at=item.ordered_at,
+                    expected_at=item.expected_at,
+                    status=item.status,
+                    received_at=item.received_at,
+                )
+                for item in service.purchase_orders_for(store_id)
+            ],
+        )
+
+    @router.post(
+        "/stores/{store_id}/orders",
+        response_model=OrderResponse,
+        status_code=201,
+        responses={
+            **errors,
+            500: {"model": ErrorResponse},
+            503: {"model": ErrorResponse},
+        },
+        summary="Create a confirmed Store order and apply its inventory effects",
+    )
+    def create_order(
+        store_id: str,
+        request: CreateOrderRequest,
+        idempotency_key: Annotated[
+            str | None,
+            Header(alias="Idempotency-Key", min_length=1, max_length=128),
+        ] = None,
+    ) -> OrderResponse:
+        if isinstance(service, PostgresOperationalMutationService):
+            order = service.create_order(
+                store_id,
+                request.menu_id,
+                request.quantity,
+                idempotency_key=idempotency_key,
+            )
+        elif isinstance(service, OperationalStateService):
+            # File mode intentionally retains its pre-D7-D non-idempotent behavior.
+            order = service.create_order(store_id, request.menu_id, request.quantity)
+        else:
+            raise RuntimeError("configured service does not support mutations")
+        return OrderResponse(
+            order_id=order.order_id,
+            store_id=order.store_id,
+            menu_id=order.menu_id,
+            quantity=order.quantity,
+            unit_price=order.unit_price,
+            total_price=order.total_price,
+            created_at=order.created_at,
+            status=order.status,
+        )
+
+    @router.post(
+        "/stores/{store_id}/purchase-orders/{purchase_order_id}/receive",
+        response_model=ReceiptResponse,
+        responses={
+            **errors,
+            500: {"model": ErrorResponse},
+            503: {"model": ErrorResponse},
+        },
+        summary="Manually receive one full ordered purchase order",
+        description=(
+            "Receives the full ordered quantity. Receipt may be recorded before "
+            "the purchase order expected_at ETA."
+        ),
+    )
+    def receive_purchase_order(
+        store_id: str, purchase_order_id: str
+    ) -> ReceiptResponse:
+        if not isinstance(
+            service, (OperationalStateService, PostgresOperationalMutationService)
+        ):
+            raise RuntimeError("configured service does not support mutations")
+        receipt = service.receive_purchase_order(store_id, purchase_order_id)
+        return ReceiptResponse(
+            purchase_order_id=receipt.purchase_order_id,
+            store_id=receipt.store_id,
+            status=receipt.status,
+            received_quantity=str(receipt.received_quantity),
+            received_at=receipt.received_at,
+            remaining_quantity=str(receipt.remaining_quantity),
+        )
+
+    return router

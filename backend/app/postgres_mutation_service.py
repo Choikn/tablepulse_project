@@ -1,0 +1,595 @@
+"""PostgreSQL Order, receipt, idempotency, and outbox transactions."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from hashlib import sha256
+from uuid import uuid4
+
+from backend.app.db_models import (
+    IdempotencyRequestRecord,
+    InventoryMovementRecord,
+    InventoryPolicyRecord,
+    InventoryRecord,
+    OrderRecord,
+    OutboxEventRecord,
+    PurchaseOrderRecord,
+)
+from backend.app.master_data import BackendMasterData, StoreMenu
+from backend.app.postgres_read_service import PostgresOperationalReadService
+from backend.app.service import OperationalApiError, OrderView, ReceiptView
+from backend.app.state import OrderStatus, PurchaseOrderStatus
+from restaurant_contract.event import EventEnvelope
+from restaurant_contract.validator import restaurant_contract
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+
+class PostgresOperationalMutationService(PostgresOperationalReadService):
+    """Commit State, ledger, and outbox rows without direct external publishing."""
+
+    def __init__(
+        self,
+        master_data: BackendMasterData,
+        session_factory: sessionmaker[Session],
+        now: Callable[[], datetime] | None = None,
+        id_factory: Callable[[], str] | None = None,
+        run_id: str = "backend",
+    ) -> None:
+        super().__init__(master_data, session_factory)
+        self._now = now or (lambda: datetime.now(UTC))
+        self._id_factory = id_factory or (lambda: str(uuid4()))
+        self._run_id = run_id
+        self._lead_time_days = {
+            item.supplier_id: item.lead_time_days
+            for item in master_data.supplier_lead_times
+        }
+
+    def create_order(
+        self,
+        store_id: str,
+        menu_id: str,
+        quantity: int,
+        *,
+        idempotency_key: str | None = None,
+    ) -> OrderView:
+        transaction_time = self._now()
+        with self._session_factory.begin() as session:
+            reservation: IdempotencyRequestRecord | None = None
+            if idempotency_key is not None:
+                fingerprint = _order_request_fingerprint(menu_id, quantity)
+                reservation_or_replay = self._reserve_or_replay_order(
+                    session,
+                    store_id,
+                    idempotency_key,
+                    fingerprint,
+                    transaction_time,
+                )
+                if isinstance(reservation_or_replay, OrderView):
+                    return reservation_or_replay
+                reservation = reservation_or_replay
+            self._validate_store(session, store_id)
+            store_menu = self._active_store_menu(store_id, menu_id)
+            requirements = self._requirements_for(store_menu.menu_id, quantity)
+            inventory_records = self._locked_inventory_records(
+                session,
+                store_id,
+                tuple(ingredient_id for ingredient_id, _ in requirements),
+            )
+            self._assert_sufficient_inventory(requirements, inventory_records, menu_id)
+            order = OrderRecord(
+                order_id=self._id_factory(),
+                store_id=store_id,
+                menu_id=menu_id,
+                quantity=quantity,
+                unit_price=store_menu.unit_price,
+                total_price=store_menu.unit_price * quantity,
+                created_at=transaction_time,
+                status=OrderStatus.CONFIRMED.value,
+            )
+            session.add(order)
+            # The completed idempotency row has an operational FK to this Order.
+            # Flush its INSERT before assigning reservation.order_id below.
+            session.flush()
+            by_ingredient = {
+                record.ingredient_id: record for record in inventory_records
+            }
+            for ingredient_id, consumed_quantity in requirements:
+                inventory = by_ingredient[ingredient_id]
+                inventory.quantity -= consumed_quantity
+                session.add(
+                    InventoryMovementRecord(
+                        movement_id=uuid4(),
+                        store_id=store_id,
+                        ingredient_id=ingredient_id,
+                        movement_type="SALE_CONSUMPTION",
+                        quantity_delta=-consumed_quantity,
+                        unit=inventory.unit,
+                        reference_type="ORDER",
+                        reference_id=order.order_id,
+                        occurred_at=transaction_time,
+                        created_at=transaction_time,
+                    )
+                )
+            created_purchase_orders = self._evaluate_reorders(
+                session,
+                store_id,
+                by_ingredient,
+                transaction_time,
+            )
+            self._queue_outbox_events(
+                session,
+                (
+                    (
+                        self._order_created_event(order, transaction_time),
+                        "ORDER",
+                        order.order_id,
+                    ),
+                    *(
+                        (
+                            self._inventory_consumed_event(
+                                order,
+                                by_ingredient[ingredient_id],
+                                ingredient_id,
+                                consumed_quantity,
+                                transaction_time,
+                            ),
+                            "ORDER",
+                            order.order_id,
+                        )
+                        for ingredient_id, consumed_quantity in requirements
+                    ),
+                    *(
+                        (
+                            self._purchase_order_created_event(
+                                purchase_order, transaction_time
+                            ),
+                            "PURCHASE_ORDER",
+                            purchase_order.purchase_order_id,
+                        )
+                        for purchase_order in created_purchase_orders
+                    ),
+                ),
+                transaction_time,
+            )
+            result = OrderView(
+                order.order_id,
+                order.store_id,
+                order.menu_id,
+                order.quantity,
+                order.unit_price,
+                order.total_price,
+                order.created_at,
+                OrderStatus.CONFIRMED,
+            )
+            if reservation is not None:
+                reservation.order_id = order.order_id
+                reservation.status = "COMPLETED"
+                reservation.completed_at = transaction_time
+        return result
+
+    def _reserve_or_replay_order(
+        self,
+        session: Session,
+        store_id: str,
+        idempotency_key: str,
+        fingerprint: str,
+        transaction_time: datetime,
+    ) -> IdempotencyRequestRecord | OrderView:
+        existing = self._locked_idempotency_request(
+            session, store_id, idempotency_key
+        )
+        if existing is not None:
+            return self._replay_order(existing, fingerprint, session)
+        try:
+            with session.begin_nested():
+                reservation = IdempotencyRequestRecord(
+                    store_id=store_id,
+                    idempotency_key=idempotency_key,
+                    request_fingerprint=fingerprint,
+                    status="IN_PROGRESS",
+                    created_at=transaction_time,
+                )
+                session.add(reservation)
+                session.flush()
+        except IntegrityError as error:
+            constraint_name = getattr(
+                getattr(error.orig, "diag", None), "constraint_name", None
+            )
+            if constraint_name != "idempotency_requests_pkey":
+                raise
+            existing = self._locked_idempotency_request(
+                session, store_id, idempotency_key
+            )
+            if existing is None:
+                raise RuntimeError(
+                    "idempotency reservation disappeared after conflict"
+                ) from error
+            return self._replay_order(existing, fingerprint, session)
+        return reservation
+
+    @staticmethod
+    def _locked_idempotency_request(
+        session: Session, store_id: str, idempotency_key: str
+    ) -> IdempotencyRequestRecord | None:
+        return session.scalar(
+            select(IdempotencyRequestRecord)
+            .where(
+                IdempotencyRequestRecord.store_id == store_id,
+                IdempotencyRequestRecord.idempotency_key == idempotency_key,
+            )
+            .with_for_update()
+        )
+
+    def _replay_order(
+        self,
+        request: IdempotencyRequestRecord,
+        fingerprint: str,
+        session: Session,
+    ) -> OrderView:
+        if request.request_fingerprint != fingerprint:
+            raise OperationalApiError(
+                409,
+                "IDEMPOTENCY_KEY_REUSED",
+                "Idempotency-Key was already used with a different order request",
+            )
+        if request.status != "COMPLETED" or request.order_id is None:
+            raise RuntimeError("completed idempotency request has no order result")
+        order = session.get(OrderRecord, request.order_id)
+        if order is None:
+            raise RuntimeError("idempotency request references a missing order")
+        return OrderView(
+            order.order_id,
+            order.store_id,
+            order.menu_id,
+            order.quantity,
+            order.unit_price,
+            order.total_price,
+            order.created_at.astimezone(self._now().tzinfo),
+            OrderStatus(order.status),
+        )
+
+    def receive_purchase_order(
+        self, store_id: str, purchase_order_id: str
+    ) -> ReceiptView:
+        transaction_time = self._now()
+        with self._session_factory.begin() as session:
+            self._validate_store(session, store_id)
+            purchase_order = session.scalar(
+                select(PurchaseOrderRecord)
+                .where(
+                    PurchaseOrderRecord.purchase_order_id == purchase_order_id,
+                    PurchaseOrderRecord.store_id == store_id,
+                )
+                .with_for_update()
+            )
+            if purchase_order is None:
+                raise OperationalApiError(
+                    404,
+                    "PURCHASE_ORDER_NOT_FOUND",
+                    f"{purchase_order_id} does not exist for {store_id}",
+                )
+            if purchase_order.status == PurchaseOrderStatus.RECEIVED.value:
+                raise OperationalApiError(
+                    409,
+                    "PURCHASE_ORDER_ALREADY_RECEIVED",
+                    f"{purchase_order_id} has already been received",
+                )
+            inventory = session.scalar(
+                select(InventoryRecord)
+                .where(
+                    InventoryRecord.store_id == store_id,
+                    InventoryRecord.ingredient_id == purchase_order.ingredient_id,
+                )
+                .with_for_update()
+            )
+            if inventory is None:
+                raise OperationalApiError(
+                    409,
+                    "INVENTORY_BALANCE_NOT_FOUND",
+                    (
+                        f"{purchase_order.ingredient_id} has no inventory balance "
+                        f"for {store_id}"
+                    ),
+                )
+            if inventory.unit != purchase_order.unit:
+                raise OperationalApiError(
+                    409,
+                    "INVENTORY_UNIT_MISMATCH",
+                    f"{purchase_order_id} unit does not match the inventory balance",
+                )
+            inventory.quantity += purchase_order.ordered_quantity
+            purchase_order.status = PurchaseOrderStatus.RECEIVED.value
+            purchase_order.received_at = transaction_time
+            session.add(
+                InventoryMovementRecord(
+                    movement_id=uuid4(),
+                    store_id=store_id,
+                    ingredient_id=purchase_order.ingredient_id,
+                    movement_type="RECEIPT",
+                    quantity_delta=purchase_order.ordered_quantity,
+                    unit=purchase_order.unit,
+                    reference_type="PURCHASE_ORDER",
+                    reference_id=purchase_order.purchase_order_id,
+                    occurred_at=transaction_time,
+                    created_at=transaction_time,
+                )
+            )
+            self._queue_outbox_events(
+                session,
+                (
+                    (
+                        self._inventory_received_event(
+                            purchase_order, inventory.quantity, transaction_time
+                        ),
+                        "PURCHASE_ORDER",
+                        purchase_order.purchase_order_id,
+                    ),
+                ),
+                transaction_time,
+            )
+            result = ReceiptView(
+                purchase_order.purchase_order_id,
+                store_id,
+                PurchaseOrderStatus.RECEIVED,
+                purchase_order.ordered_quantity,
+                transaction_time,
+                inventory.quantity,
+            )
+        return result
+
+    def _active_store_menu(self, store_id: str, menu_id: str) -> StoreMenu:
+        for store_menu in self._master_data.store_menus:
+            if store_menu.store_id == store_id and store_menu.menu_id == menu_id:
+                if store_menu.is_active:
+                    return store_menu
+                break
+        raise OperationalApiError(
+            409,
+            "MENU_NOT_AVAILABLE",
+            f"{menu_id} is not an active menu for {store_id}",
+            menu_id,
+        )
+
+    def _requirements_for(
+        self, menu_id: str, quantity: int
+    ) -> tuple[tuple[str, Decimal], ...]:
+        return tuple(
+            (ingredient_id, recipe_quantity * quantity)
+            for ingredient_id, recipe_quantity in sorted(
+                self._recipes_by_menu[menu_id], key=lambda item: item[0]
+            )
+        )
+
+    @staticmethod
+    def _locked_inventory_records(
+        session: Session,
+        store_id: str,
+        ingredient_ids: tuple[str, ...],
+    ) -> tuple[InventoryRecord, ...]:
+        return tuple(
+            session.scalars(
+                select(InventoryRecord)
+                .where(
+                    InventoryRecord.store_id == store_id,
+                    InventoryRecord.ingredient_id.in_(ingredient_ids),
+                )
+                .order_by(InventoryRecord.ingredient_id)
+                .with_for_update()
+            )
+        )
+
+    @staticmethod
+    def _assert_sufficient_inventory(
+        requirements: tuple[tuple[str, Decimal], ...],
+        inventory_records: tuple[InventoryRecord, ...],
+        menu_id: str,
+    ) -> None:
+        balances = {
+            record.ingredient_id: record.quantity for record in inventory_records
+        }
+        if any(
+            balances.get(ingredient_id, Decimal("0")) < required_quantity
+            for ingredient_id, required_quantity in requirements
+        ):
+            raise OperationalApiError(
+                409,
+                "INSUFFICIENT_INVENTORY",
+                f"{menu_id} cannot be fulfilled with current inventory",
+                menu_id,
+            )
+
+    def _evaluate_reorders(
+        self,
+        session: Session,
+        store_id: str,
+        inventory_by_ingredient: dict[str, InventoryRecord],
+        transaction_time: datetime,
+    ) -> tuple[PurchaseOrderRecord, ...]:
+        policies = session.scalars(
+            select(InventoryPolicyRecord)
+            .where(InventoryPolicyRecord.store_id == store_id)
+            .order_by(InventoryPolicyRecord.ingredient_id)
+        ).all()
+        pending_ingredients = set(
+            session.scalars(
+                select(PurchaseOrderRecord.ingredient_id).where(
+                    PurchaseOrderRecord.store_id == store_id,
+                    PurchaseOrderRecord.status == PurchaseOrderStatus.ORDERED.value,
+                )
+            )
+        )
+        created_purchase_orders: list[PurchaseOrderRecord] = []
+        for policy in policies:
+            inventory = inventory_by_ingredient.get(policy.ingredient_id)
+            if (
+                inventory is None
+                or inventory.quantity > policy.reorder_point
+                or policy.ingredient_id in pending_ingredients
+            ):
+                continue
+            ingredient = self._ingredients[policy.ingredient_id]
+            purchase_order = PurchaseOrderRecord(
+                purchase_order_id=self._id_factory(),
+                store_id=store_id,
+                supplier_id=ingredient.supplier_id,
+                ingredient_id=ingredient.ingredient_id,
+                ordered_quantity=policy.target_quantity - inventory.quantity,
+                unit=ingredient.unit,
+                ordered_at=transaction_time,
+                expected_at=transaction_time
+                + timedelta(days=self._lead_time_days[ingredient.supplier_id]),
+                run_id=self._run_id,
+                status=PurchaseOrderStatus.ORDERED.value,
+            )
+            if self._insert_pending_purchase_order(session, purchase_order):
+                pending_ingredients.add(policy.ingredient_id)
+                created_purchase_orders.append(purchase_order)
+        return tuple(created_purchase_orders)
+
+    @staticmethod
+    def _insert_pending_purchase_order(
+        session: Session, purchase_order: PurchaseOrderRecord
+    ) -> bool:
+        try:
+            with session.begin_nested():
+                session.add(purchase_order)
+                session.flush()
+        except IntegrityError as error:
+            constraint_name = getattr(
+                getattr(error.orig, "diag", None), "constraint_name", None
+            )
+            if constraint_name == "uq_purchase_orders_pending_store_ingredient":
+                return False
+            raise
+        return True
+
+    def _order_created_event(
+        self, order: OrderRecord, occurred_at: datetime
+    ) -> EventEnvelope:
+        return EventEnvelope(
+            "1.0",
+            str(uuid4()),
+            "order_created",
+            "restaurant",
+            occurred_at,
+            self._run_id,
+            {
+                "order_id": order.order_id,
+                "store_id": order.store_id,
+                "menu_id": order.menu_id,
+                "quantity": order.quantity,
+                "unit_price": order.unit_price,
+                "total_price": order.total_price,
+            },
+        )
+
+    def _inventory_consumed_event(
+        self,
+        order: OrderRecord,
+        inventory: InventoryRecord,
+        ingredient_id: str,
+        consumed_quantity: Decimal,
+        occurred_at: datetime,
+    ) -> EventEnvelope:
+        return EventEnvelope(
+            "1.0",
+            str(uuid4()),
+            "inventory_consumed",
+            "restaurant",
+            occurred_at,
+            self._run_id,
+            {
+                "store_id": order.store_id,
+                "order_id": order.order_id,
+                "menu_id": order.menu_id,
+                "ingredient_id": ingredient_id,
+                "consumed_quantity": consumed_quantity,
+                "unit": inventory.unit,
+                "remaining_quantity": inventory.quantity,
+            },
+        )
+
+    def _purchase_order_created_event(
+        self, purchase_order: PurchaseOrderRecord, occurred_at: datetime
+    ) -> EventEnvelope:
+        return EventEnvelope(
+            "1.0",
+            str(uuid4()),
+            "purchase_order_created",
+            "restaurant",
+            occurred_at,
+            self._run_id,
+            {
+                "purchase_order_id": purchase_order.purchase_order_id,
+                "store_id": purchase_order.store_id,
+                "supplier_id": purchase_order.supplier_id,
+                "ingredient_id": purchase_order.ingredient_id,
+                "ordered_quantity": purchase_order.ordered_quantity,
+                "unit": purchase_order.unit,
+                "expected_at": purchase_order.expected_at,
+            },
+        )
+
+    def _inventory_received_event(
+        self,
+        purchase_order: PurchaseOrderRecord,
+        remaining_quantity: Decimal,
+        occurred_at: datetime,
+    ) -> EventEnvelope:
+        return EventEnvelope(
+            "1.0",
+            str(uuid4()),
+            "inventory_received",
+            "restaurant",
+            occurred_at,
+            self._run_id,
+            {
+                "purchase_order_id": purchase_order.purchase_order_id,
+                "store_id": purchase_order.store_id,
+                "supplier_id": purchase_order.supplier_id,
+                "ingredient_id": purchase_order.ingredient_id,
+                "received_quantity": purchase_order.ordered_quantity,
+                "unit": purchase_order.unit,
+                "remaining_quantity": remaining_quantity,
+            },
+        )
+
+    @staticmethod
+    def _queue_outbox_events(
+        session: Session,
+        events: tuple[tuple[EventEnvelope, str, str], ...],
+        transaction_time: datetime,
+    ) -> None:
+        contract = restaurant_contract()
+        for event, aggregate_type, aggregate_id in events:
+            session.add(
+                OutboxEventRecord(
+                    event_id=event.event_id,
+                    event_type=event.event_type,
+                    aggregate_type=aggregate_type,
+                    aggregate_id=aggregate_id,
+                    payload=contract.normalize(event),
+                    created_at=transaction_time,
+                    published_at=None,
+                    attempt_count=0,
+                    available_at=transaction_time,
+                    locked_by=None,
+                    locked_until=None,
+                    last_error=None,
+                )
+            )
+
+
+def _order_request_fingerprint(menu_id: str, quantity: int) -> str:
+    canonical_request = json.dumps(
+        {"menu_id": menu_id, "quantity": quantity},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return sha256(canonical_request.encode("utf-8")).hexdigest()

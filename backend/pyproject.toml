@@ -1,0 +1,36 @@
+[project]
+name = "restaurant-backend"
+version = "0.1.0"
+description = "Restaurant operational FastAPI backend"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.14",
+    "fastapi[standard]>=0.115.0",
+    "psycopg[binary]>=3.2",
+    "restaurant-contract",
+    "sqlalchemy>=2.0",
+]
+
+[tool.uv.sources]
+restaurant-contract = { path = "../contracts/restaurant-contract" }
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.0",
+    "pytest>=8.0.0",
+    "ruff>=0.12.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".."]
+markers = [
+    "postgres: requires TEST_DATABASE_URL pointing to PostgreSQL",
+]
