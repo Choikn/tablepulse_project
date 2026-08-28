@@ -1,0 +1,16 @@
+{
+  "suppliers": [
+    {
+      "supplier_id": "SUP-001",
+      "name": "한빛농산"
+    },
+    {
+      "supplier_id": "SUP-002",
+      "name": "새벽축산"
+    },
+    {
+      "supplier_id": "SUP-003",
+      "name": "다온식품"
+    }
+  ]
+}

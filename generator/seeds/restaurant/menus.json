@@ -1,0 +1,29 @@
+{
+  "menus": [
+    {
+      "menu_id": "MENU-001",
+      "name": "김치찌개",
+      "category": "stew"
+    },
+    {
+      "menu_id": "MENU-002",
+      "name": "된장찌개",
+      "category": "stew"
+    },
+    {
+      "menu_id": "MENU-003",
+      "name": "제육볶음",
+      "category": "main"
+    },
+    {
+      "menu_id": "MENU-004",
+      "name": "냉면",
+      "category": "noodle"
+    },
+    {
+      "menu_id": "MENU-005",
+      "name": "비빔밥",
+      "category": "rice"
+    }
+  ]
+}

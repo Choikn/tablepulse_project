@@ -1,0 +1,22 @@
+{
+  "stores": [
+    {
+      "store_id": "STORE-001",
+      "name": "강남 1호점",
+      "area_id": "AREA-001",
+      "store_size": "medium",
+      "seat_count": 56,
+      "opened_at": "2023-02-11",
+      "is_active": true
+    },
+    {
+      "store_id": "STORE-002",
+      "name": "강남 2호점",
+      "area_id": "AREA-001",
+      "store_size": "small",
+      "seat_count": 24,
+      "opened_at": "2026-07-10",
+      "is_active": true
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "supplier_lead_times": [
+    {
+      "supplier_id": "SUP-001",
+      "lead_time_days": 2
+    },
+    {
+      "supplier_id": "SUP-002",
+      "lead_time_days": 3
+    },
+    {
+      "supplier_id": "SUP-003",
+      "lead_time_days": 1
+    }
+  ]
+}

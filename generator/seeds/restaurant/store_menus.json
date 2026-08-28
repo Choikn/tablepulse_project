@@ -1,0 +1,52 @@
+{
+  "store_menus": [
+    {
+      "store_id": "STORE-001",
+      "menu_id": "MENU-001",
+      "unit_price": 9300,
+      "is_active": true
+    },
+    {
+      "store_id": "STORE-001",
+      "menu_id": "MENU-002",
+      "unit_price": 8600,
+      "is_active": true
+    },
+    {
+      "store_id": "STORE-001",
+      "menu_id": "MENU-003",
+      "unit_price": 10300,
+      "is_active": true
+    },
+    {
+      "store_id": "STORE-001",
+      "menu_id": "MENU-004",
+      "unit_price": 9800,
+      "is_active": true
+    },
+    {
+      "store_id": "STORE-001",
+      "menu_id": "MENU-005",
+      "unit_price": 9300,
+      "is_active": true
+    },
+    {
+      "store_id": "STORE-002",
+      "menu_id": "MENU-001",
+      "unit_price": 9100,
+      "is_active": true
+    },
+    {
+      "store_id": "STORE-002",
+      "menu_id": "MENU-002",
+      "unit_price": 8800,
+      "is_active": true
+    },
+    {
+      "store_id": "STORE-002",
+      "menu_id": "MENU-003",
+      "unit_price": 10200,
+      "is_active": true
+    }
+  ]
+}

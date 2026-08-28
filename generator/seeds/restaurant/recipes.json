@@ -1,0 +1,94 @@
+{
+  "recipes": [
+    {
+      "menu_id": "MENU-001",
+      "ingredient_id": "ING-001",
+      "quantity": 150
+    },
+    {
+      "menu_id": "MENU-001",
+      "ingredient_id": "ING-002",
+      "quantity": 100
+    },
+    {
+      "menu_id": "MENU-001",
+      "ingredient_id": "ING-003",
+      "quantity": 50
+    },
+    {
+      "menu_id": "MENU-001",
+      "ingredient_id": "ING-004",
+      "quantity": 10
+    },
+    {
+      "menu_id": "MENU-002",
+      "ingredient_id": "ING-003",
+      "quantity": 100
+    },
+    {
+      "menu_id": "MENU-002",
+      "ingredient_id": "ING-004",
+      "quantity": 10
+    },
+    {
+      "menu_id": "MENU-002",
+      "ingredient_id": "ING-005",
+      "quantity": 30
+    },
+    {
+      "menu_id": "MENU-002",
+      "ingredient_id": "ING-006",
+      "quantity": 80
+    },
+    {
+      "menu_id": "MENU-003",
+      "ingredient_id": "ING-002",
+      "quantity": 180
+    },
+    {
+      "menu_id": "MENU-003",
+      "ingredient_id": "ING-004",
+      "quantity": 15
+    },
+    {
+      "menu_id": "MENU-003",
+      "ingredient_id": "ING-006",
+      "quantity": 80
+    },
+    {
+      "menu_id": "MENU-004",
+      "ingredient_id": "ING-004",
+      "quantity": 10
+    },
+    {
+      "menu_id": "MENU-004",
+      "ingredient_id": "ING-008",
+      "quantity": 200
+    },
+    {
+      "menu_id": "MENU-004",
+      "ingredient_id": "ING-009",
+      "quantity": 400
+    },
+    {
+      "menu_id": "MENU-005",
+      "ingredient_id": "ING-006",
+      "quantity": 60
+    },
+    {
+      "menu_id": "MENU-005",
+      "ingredient_id": "ING-007",
+      "quantity": 80
+    },
+    {
+      "menu_id": "MENU-005",
+      "ingredient_id": "ING-010",
+      "quantity": 250
+    },
+    {
+      "menu_id": "MENU-005",
+      "ingredient_id": "ING-011",
+      "quantity": 1
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "areas": [
+    {
+      "area_id": "AREA-001",
+      "region": "서울",
+      "district": "강남",
+      "commercial_type": "office_commercial",
+      "weekday_demand_index": 1.0,
+      "weekend_demand_index": 1.0,
+      "lunch_demand_index": 1.0,
+      "dinner_demand_index": 1.0
+    }
+  ]
+}

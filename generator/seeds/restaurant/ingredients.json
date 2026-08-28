@@ -1,0 +1,70 @@
+{
+  "ingredients": [
+    {
+      "ingredient_id": "ING-001",
+      "name": "김치",
+      "unit": "g",
+      "supplier_id": "SUP-001"
+    },
+    {
+      "ingredient_id": "ING-002",
+      "name": "돼지고기",
+      "unit": "g",
+      "supplier_id": "SUP-002"
+    },
+    {
+      "ingredient_id": "ING-003",
+      "name": "두부",
+      "unit": "g",
+      "supplier_id": "SUP-001"
+    },
+    {
+      "ingredient_id": "ING-004",
+      "name": "대파",
+      "unit": "g",
+      "supplier_id": "SUP-001"
+    },
+    {
+      "ingredient_id": "ING-005",
+      "name": "된장",
+      "unit": "g",
+      "supplier_id": "SUP-003"
+    },
+    {
+      "ingredient_id": "ING-006",
+      "name": "애호박",
+      "unit": "g",
+      "supplier_id": "SUP-001"
+    },
+    {
+      "ingredient_id": "ING-007",
+      "name": "소고기",
+      "unit": "g",
+      "supplier_id": "SUP-002"
+    },
+    {
+      "ingredient_id": "ING-008",
+      "name": "냉면사리",
+      "unit": "g",
+      "supplier_id": "SUP-003"
+    },
+    {
+      "ingredient_id": "ING-009",
+      "name": "냉면육수",
+      "unit": "ml",
+      "supplier_id": "SUP-003"
+    },
+    {
+      "ingredient_id": "ING-010",
+      "name": "밥",
+      "unit": "g",
+      "supplier_id": "SUP-003"
+    },
+    {
+      "ingredient_id": "ING-011",
+      "name": "계란",
+      "unit": "each",
+      "supplier_id": "SUP-001"
+    }
+  ]
+}

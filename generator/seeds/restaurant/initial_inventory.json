@@ -1,0 +1,89 @@
+{
+  "initial_inventory": [
+    {
+      "store_id": "STORE-001",
+      "ingredient_id": "ING-001",
+      "quantity": 50000
+    },
+    {
+      "store_id": "STORE-001",
+      "ingredient_id": "ING-002",
+      "quantity": 40000
+    },
+    {
+      "store_id": "STORE-001",
+      "ingredient_id": "ING-003",
+      "quantity": 30000
+    },
+    {
+      "store_id": "STORE-001",
+      "ingredient_id": "ING-004",
+      "quantity": 10000
+    },
+    {
+      "store_id": "STORE-001",
+      "ingredient_id": "ING-005",
+      "quantity": 10000
+    },
+    {
+      "store_id": "STORE-001",
+      "ingredient_id": "ING-006",
+      "quantity": 30000
+    },
+    {
+      "store_id": "STORE-001",
+      "ingredient_id": "ING-007",
+      "quantity": 30000
+    },
+    {
+      "store_id": "STORE-001",
+      "ingredient_id": "ING-008",
+      "quantity": 30000
+    },
+    {
+      "store_id": "STORE-001",
+      "ingredient_id": "ING-009",
+      "quantity": 60000
+    },
+    {
+      "store_id": "STORE-001",
+      "ingredient_id": "ING-010",
+      "quantity": 50000
+    },
+    {
+      "store_id": "STORE-001",
+      "ingredient_id": "ING-011",
+      "quantity": 500
+    },
+    {
+      "store_id": "STORE-002",
+      "ingredient_id": "ING-001",
+      "quantity": 40000
+    },
+    {
+      "store_id": "STORE-002",
+      "ingredient_id": "ING-002",
+      "quantity": 32000
+    },
+    {
+      "store_id": "STORE-002",
+      "ingredient_id": "ING-003",
+      "quantity": 24000
+    },
+    {
+      "store_id": "STORE-002",
+      "ingredient_id": "ING-004",
+      "quantity": 8000
+    },
+    {
+      "store_id": "STORE-002",
+      "ingredient_id": "ING-005",
+      "quantity": 8000
+    },
+    {
+      "store_id": "STORE-002",
+      "ingredient_id": "ING-006",
+      "quantity": 24000
+    }
+  ]
+}

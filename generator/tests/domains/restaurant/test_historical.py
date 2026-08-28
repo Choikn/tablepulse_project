@@ -1,0 +1,128 @@
+import random
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from app.core.clock import HistoricalClock
+from app.domains.restaurant.generator import RestaurantOrderGenerator
+from app.domains.restaurant.historical import RestaurantHistoricalGenerator
+from app.domains.restaurant.inventory import InventoryState, load_initial_inventory
+from app.domains.restaurant.master_data import load_restaurant_master_data
+from app.domains.restaurant.procurement import (
+    ProcurementProcessor,
+    load_reorder_policies,
+    load_supplier_lead_time_policies,
+)
+from app.domains.restaurant.profile import MenuDemandProfile
+from app.domains.restaurant.sales import SalesInventoryProcessor
+from app.traffic.controller import TrafficController
+from app.traffic.profile import ConstantTrafficProfile
+
+SEOUL = ZoneInfo("Asia/Seoul")
+
+
+class AlwaysOpenSchedule:
+    def can_generate_at(self, simulation_time: datetime) -> bool:
+        return True
+
+
+class NeverOpenSchedule:
+    def can_generate_at(self, simulation_time: datetime) -> bool:
+        return False
+
+
+def _weights() -> dict[str, dict[str, float]]:
+    return {
+        "STORE-001": {
+            "MENU-001": 0.35,
+            "MENU-002": 0.20,
+            "MENU-003": 0.30,
+            "MENU-004": 0.15,
+            "MENU-005": 0.10,
+        },
+        "STORE-002": {"MENU-001": 0.30, "MENU-002": 0.25, "MENU-003": 0.45},
+    }
+
+
+def _generator(
+    start_at: datetime,
+    end_at: datetime,
+    seed: int,
+    schedule: object,
+    rate: float,
+) -> RestaurantHistoricalGenerator:
+    master_data = load_restaurant_master_data()
+    inventory = InventoryState.from_initial_inventory(
+        master_data, load_initial_inventory()
+    )
+    rng = random.Random(seed)
+    return RestaurantHistoricalGenerator(
+        clock=HistoricalClock(start_at, end_at),
+        traffic_by_store={
+            store.store_id: TrafficController(schedule, ConstantTrafficProfile(rate))
+            for store in master_data.stores
+        },
+        order_generator=RestaurantOrderGenerator(
+            master_data, MenuDemandProfile(_weights()), rng, "simulation-001"
+        ),
+        sales_processor=SalesInventoryProcessor(master_data, inventory, rng),
+        procurement_processor=ProcurementProcessor(
+            master_data,
+            inventory,
+            load_reorder_policies(),
+            load_supplier_lead_time_policies(),
+            rng,
+        ),
+        rng=rng,
+        run_id="simulation-001",
+    )
+
+
+def test_historical_generation_streams_orders_and_recipe_consumption() -> None:
+    start_at = datetime(2026, 1, 5, 12, 0, tzinfo=SEOUL)
+    events = _generator(
+        start_at, start_at + timedelta(minutes=4), 42, AlwaysOpenSchedule(), 5.0
+    ).generate()
+
+    assert iter(events) is events
+    generated = list(events)
+    orders = [event for event in generated if event.event_type == "order_created"]
+    consumption_events = [
+        event for event in generated if event.event_type == "inventory_consumed"
+    ]
+
+    assert orders
+    assert consumption_events
+    assert all(
+        start_at <= event.occurred_at <= start_at + timedelta(minutes=4)
+        for event in generated
+    )
+    order_ids = {event.data["order_id"] for event in orders}
+    assert {event.data["order_id"] for event in consumption_events} <= order_ids
+
+
+def test_historical_generation_respects_schedule_availability() -> None:
+    start_at = datetime(2026, 1, 5, 12, 0, tzinfo=SEOUL)
+    events = list(
+        _generator(
+            start_at, start_at + timedelta(minutes=4), 42, NeverOpenSchedule(), 5.0
+        ).generate()
+    )
+
+    assert not [event for event in events if event.event_type == "order_created"]
+    assert not [event for event in events if event.event_type == "inventory_consumed"]
+
+
+def test_historical_generation_is_reproducible_for_same_seed_and_period() -> None:
+    start_at = datetime(2026, 1, 5, 12, 0, tzinfo=SEOUL)
+    first = list(
+        _generator(
+            start_at, start_at + timedelta(minutes=10), 7, AlwaysOpenSchedule(), 1.2
+        ).generate()
+    )
+    second = list(
+        _generator(
+            start_at, start_at + timedelta(minutes=10), 7, AlwaysOpenSchedule(), 1.2
+        ).generate()
+    )
+
+    assert first == second
