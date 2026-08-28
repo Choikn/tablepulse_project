@@ -1,0 +1,159 @@
+"""Restaurant Event Contract v1 validator and wire-document normalizer."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime
+from decimal import Decimal
+
+from restaurant_contract.event import EventEnvelope
+
+SCHEMA_VERSION = "1.0"
+
+_STRING_FIELDS: dict[str, tuple[str, ...]] = {
+    "order_created": ("order_id", "store_id", "menu_id"),
+    "inventory_consumed": (
+        "store_id",
+        "order_id",
+        "menu_id",
+        "ingredient_id",
+        "unit",
+    ),
+    "purchase_order_created": (
+        "purchase_order_id",
+        "store_id",
+        "supplier_id",
+        "ingredient_id",
+        "unit",
+    ),
+    "inventory_received": (
+        "purchase_order_id",
+        "store_id",
+        "supplier_id",
+        "ingredient_id",
+        "unit",
+    ),
+}
+_INTEGER_FIELDS: dict[str, tuple[str, ...]] = {
+    "order_created": ("quantity", "unit_price", "total_price"),
+}
+_DECIMAL_FIELDS: dict[str, tuple[str, ...]] = {
+    "inventory_consumed": ("consumed_quantity", "remaining_quantity"),
+    "purchase_order_created": ("ordered_quantity",),
+    "inventory_received": ("received_quantity", "remaining_quantity"),
+}
+_TIMESTAMP_FIELDS: dict[str, tuple[str, ...]] = {
+    "purchase_order_created": ("expected_at",),
+}
+
+
+class RestaurantEventContract:
+    """Validate runtime events and produce their v1 wire document."""
+
+    def normalize(
+        self, event: EventEnvelope, expected_event_type: str | None = None
+    ) -> dict[str, object]:
+        self._validate_envelope(event, expected_event_type)
+        data = self._normalize_data(event.event_type, event.data)
+        return {
+            "schema_version": event.schema_version,
+            "event_id": event.event_id,
+            "event_type": event.event_type,
+            "domain": event.domain,
+            "occurred_at": _aware_iso(event.occurred_at, "occurred_at"),
+            "run_id": event.run_id,
+            "data": data,
+        }
+
+    def _validate_envelope(
+        self, event: EventEnvelope, expected_event_type: str | None
+    ) -> None:
+        if event.schema_version != SCHEMA_VERSION:
+            msg = f"unsupported restaurant schema_version: {event.schema_version}"
+            raise ValueError(msg)
+        if event.domain != "restaurant":
+            msg = (
+                "restaurant contract requires domain 'restaurant', "
+                f"got {event.domain!r}"
+            )
+            raise ValueError(msg)
+        if event.event_type not in _STRING_FIELDS:
+            msg = f"unsupported restaurant event_type: {event.event_type}"
+            raise ValueError(msg)
+        if expected_event_type is not None and event.event_type != expected_event_type:
+            msg = (
+                f"event_type/schema mismatch: event={event.event_type!r}, "
+                f"schema={expected_event_type!r}"
+            )
+            raise ValueError(msg)
+        for field_name, value in (
+            ("event_id", event.event_id),
+            ("run_id", event.run_id),
+        ):
+            _non_empty_string(value, field_name)
+        _aware_iso(event.occurred_at, "occurred_at")
+
+    def _normalize_data(
+        self, event_type: str, data: Mapping[str, object]
+    ) -> dict[str, object]:
+        expected_fields = (
+            set(_STRING_FIELDS[event_type])
+            | set(_INTEGER_FIELDS.get(event_type, ()))
+            | set(_DECIMAL_FIELDS.get(event_type, ()))
+            | set(_TIMESTAMP_FIELDS.get(event_type, ()))
+        )
+        actual_fields = set(data)
+        if actual_fields != expected_fields:
+            msg = (
+                f"{event_type} data fields mismatch: "
+                f"missing={sorted(expected_fields - actual_fields)}, "
+                f"unexpected={sorted(actual_fields - expected_fields)}"
+            )
+            raise ValueError(msg)
+        normalized: dict[str, object] = {}
+        for field_name in _STRING_FIELDS[event_type]:
+            normalized[field_name] = _non_empty_string(data[field_name], field_name)
+        for field_name in _INTEGER_FIELDS.get(event_type, ()):
+            normalized[field_name] = _positive_integer(data[field_name], field_name)
+        for field_name in _DECIMAL_FIELDS.get(event_type, ()):
+            normalized[field_name] = _decimal_string(data[field_name], field_name)
+        for field_name in _TIMESTAMP_FIELDS.get(event_type, ()):
+            value = data[field_name]
+            if not isinstance(value, datetime):
+                msg = f"{field_name} must be a timezone-aware datetime"
+                raise ValueError(msg)
+            normalized[field_name] = _aware_iso(value, field_name)
+        return normalized
+
+
+def _non_empty_string(value: object, field_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        msg = f"{field_name} must be a non-empty string"
+        raise ValueError(msg)
+    return value
+
+
+def _positive_integer(value: object, field_name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        msg = f"{field_name} must be a positive integer"
+        raise ValueError(msg)
+    return value
+
+
+def _decimal_string(value: object, field_name: str) -> str:
+    if not isinstance(value, Decimal):
+        msg = f"{field_name} must be a Decimal"
+        raise ValueError(msg)
+    return str(value)
+
+
+def _aware_iso(value: datetime, field_name: str) -> str:
+    if value.tzinfo is None or value.utcoffset() is None:
+        msg = f"{field_name} must be a timezone-aware datetime"
+        raise ValueError(msg)
+    return value.isoformat()
+
+
+def restaurant_contract() -> RestaurantEventContract:
+    """Create the immutable Restaurant Event Contract v1."""
+    return RestaurantEventContract()
