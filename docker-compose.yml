@@ -1,0 +1,100 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: restaurant
+      POSTGRES_USER: restaurant
+      POSTGRES_PASSWORD: restaurant
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U restaurant -d restaurant"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+
+  bootstrap:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    entrypoint: ["python", "backend/scripts/bootstrap_postgres.py"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://restaurant:restaurant@postgres:5432/restaurant
+      MASTER_DATA_DIR: /inputs/master
+      SNAPSHOT_PATH: /inputs/snapshot/snapshot.json
+      TIMEZONE: Asia/Seoul
+    volumes:
+      - ./generator/seeds/restaurant:/inputs/master:ro
+      - ./backend/examples/snapshot.json:/inputs/snapshot/snapshot.json:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      PERSISTENCE_BACKEND: postgres
+      DATABASE_URL: postgresql+psycopg://restaurant:restaurant@postgres:5432/restaurant
+      MASTER_DATA_DIR: /inputs/master
+      TIMEZONE: Asia/Seoul
+      RUN_ID: local-postgres-backend-d7g
+    volumes:
+      - ./generator/seeds/restaurant:/inputs/master:ro
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()
+      interval: 3s
+      timeout: 2s
+      retries: 20
+      start_period: 3s
+
+  outbox-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    entrypoint: ["python", "backend/scripts/run_outbox_worker.py"]
+    command: ["--poll-interval", "0.25"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://restaurant:restaurant@postgres:5432/restaurant
+      EVENT_PUBLISHER: file
+      EVENT_LOG_FILE: /runtime/events/events.jsonl
+      OUTBOX_WORKER_ID: local-postgres-outbox-worker
+      LOG_LEVEL: INFO
+    volumes:
+      - backend-events:/runtime/events
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  generator:
+    profiles:
+      - pipeline-test
+    build:
+      context: .
+      dockerfile: generator/Dockerfile
+    environment:
+      MODE: realtime
+      SERIALIZER: json
+      WRITERS: stdout
+      SEED: "42"
+
+volumes:
+  postgres-data:
+  backend-events:
