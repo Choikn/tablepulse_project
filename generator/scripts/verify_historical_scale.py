@@ -118,6 +118,7 @@ def _create_simulator(
     traffic_rate_scale: float,
     interval_minutes: int,
 ) -> RestaurantHistoricalGenerator:
+    run_id = "scale"
     master_data = load_restaurant_master_data(seed_dir)
     inventory, lifecycle = create_historical_inventory_state(
         master_data, load_initial_inventory(seed_dir / "initial_inventory.json")
@@ -144,7 +145,7 @@ def _create_simulator(
         HistoricalClock(start_at, end_at),
         traffic_by_store,
         RestaurantOrderGenerator(
-            master_data, create_menu_demand_profile(master_data, scenario), rng, "scale"
+            master_data, create_menu_demand_profile(master_data, scenario), rng, run_id
         ),
         SalesInventoryProcessor(master_data, inventory, rng),
         ProcurementProcessor(
@@ -156,7 +157,7 @@ def _create_simulator(
             lead_time_delay=scenario,
         ),
         rng,
-        "scale",
+        run_id,
         interval=timedelta(minutes=interval_minutes),
         store_lifecycle=lifecycle,
     )

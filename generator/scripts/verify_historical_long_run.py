@@ -74,6 +74,7 @@ def _end_at(start_at: datetime, months: int) -> datetime:
 
 
 def _simulator(start_at: datetime, end_at: datetime) -> RestaurantHistoricalGenerator:
+    run_id = "long-run"
     master_data = load_restaurant_master_data()
     inventory, lifecycle = create_historical_inventory_state(
         master_data, load_initial_inventory()
@@ -97,10 +98,7 @@ def _simulator(start_at: datetime, end_at: datetime) -> RestaurantHistoricalGene
         HistoricalClock(start_at, end_at),
         traffic_by_store,
         RestaurantOrderGenerator(
-            master_data,
-            create_menu_demand_profile(master_data, scenario),
-            rng,
-            "long-run",
+            master_data, create_menu_demand_profile(master_data, scenario), rng, run_id
         ),
         SalesInventoryProcessor(master_data, inventory, rng),
         ProcurementProcessor(
@@ -111,7 +109,7 @@ def _simulator(start_at: datetime, end_at: datetime) -> RestaurantHistoricalGene
             rng,
         ),
         rng,
-        "long-run",
+        run_id,
         store_lifecycle=lifecycle,
     )
 
