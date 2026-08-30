@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from app.domains.restaurant.models import IngredientUnit, RestaurantMasterData
+from app.domains.restaurant.record_values import decimal_value, required_string
 
 DEFAULT_INITIAL_INVENTORY_PATH = (
     Path(__file__).resolve().parents[3]
@@ -290,23 +291,7 @@ def _required_inventory_keys(master_data: RestaurantMasterData) -> set[Inventory
 
 def _initial_item_from_record(record: dict[str, Any]) -> InitialInventoryItem:
     return InitialInventoryItem(
-        store_id=_required_string(record, "store_id"),
-        ingredient_id=_required_string(record, "ingredient_id"),
-        quantity=_decimal_quantity(record, "quantity"),
+        store_id=required_string(record, "store_id"),
+        ingredient_id=required_string(record, "ingredient_id"),
+        quantity=decimal_value(record, "quantity"),
     )
-
-
-def _required_string(record: dict[str, Any], field_name: str) -> str:
-    value = record.get(field_name)
-    if not isinstance(value, str) or not value:
-        msg = f"'{field_name}' must be a non-empty string"
-        raise ValueError(msg)
-    return value
-
-
-def _decimal_quantity(record: dict[str, Any], field_name: str) -> Decimal:
-    try:
-        return Decimal(str(record.get(field_name)))
-    except (InvalidOperation, ValueError) as error:
-        msg = f"'{field_name}' must be a decimal number"
-        raise ValueError(msg) from error

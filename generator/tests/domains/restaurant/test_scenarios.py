@@ -21,7 +21,6 @@ from app.domains.restaurant.profile import (
     Season,
     create_menu_demand_profile,
 )
-from app.domains.restaurant.realtime import RestaurantRealtimeLoop
 from app.domains.restaurant.sales import SalesInventoryProcessor
 from app.domains.restaurant.scenarios import (
     InitialInventoryOverride,
@@ -163,25 +162,6 @@ def test_closure_blocks_historical_sales_but_not_procurement_events() -> None:
     events = list(historical.generate())
 
     assert [event.event_type for event in events] == [
-        "inventory_received",
-        "purchase_order_created",
-    ]
-
-    realtime_events: list[EventEnvelope] = []
-    realtime = RestaurantRealtimeLoop(
-        type("FixedClock", (), {"now": lambda self: START_AT})(),
-        {"STORE-001": controller},
-        NoSales(),
-        NoSalesProcessor(),
-        Procurement(),
-        random.Random(42),
-        "run-001",
-        realtime_events.append,
-        1.0,
-    )
-    realtime.run_once(START_AT)
-
-    assert [event.event_type for event in realtime_events] == [
         "inventory_received",
         "purchase_order_created",
     ]

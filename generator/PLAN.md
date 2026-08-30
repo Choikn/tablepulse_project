@@ -3,7 +3,7 @@
 ## 목표
 
 Restaurant 도메인에서 재현 가능한 synthetic data를 생성하고, 동일한 Domain
-Model로 Historical simulation과 Realtime Pipeline Test Producer를 지원한다.
+Demand Model로 Historical simulation과 Backend API 기반 Realtime Producer를 지원한다.
 Historical 결과는 운영 Backend의 bootstrap 기반이 되며, Backend는 신뢰할 수
 있는 EventPublisher 경계까지 제공한다. 이후 데이터 플랫폼 및 Forecast
 capability를 설계할 수 있는 기반을 확보한다.
@@ -20,9 +20,8 @@ Historical Simulator
         └── Final Operational Snapshot
 ```
 
-`Realtime Pipeline Test Producer`는 별도의 개발·파이프라인·부하·fault
-injection 테스트 기능이다. 실제 Restaurant 운영 데이터의 Source of Truth가
-아니다.
+`Realtime Producer`는 Backend API를 호출하는 가상 customer client다. 운영
+상태와 Realtime Event는 Backend transaction과 outbox가 소유한다.
 
 ### 운영 Backend
 
@@ -117,7 +116,8 @@ Client
 - Core clock, schedule, traffic model, 재현 가능한 randomness
 - Restaurant Master Data, Recipe/BOM, sales/inventory/procurement 흐름
 - Historical simulation, streaming 검증, 계절성 및 scenario 지원
-- Realtime Pipeline Test Producer, JSON/Avro, writer, Corruption/Data Quality
+- Backend API 기반 Realtime customer traffic producer
+- Historical output용 JSON/Avro, writer, Corruption/Data Quality utility
 - Event Contract v1 및 local schema validation
 
 ### Generator 확장 — 완료

@@ -1,7 +1,7 @@
 [project]
 name = "generator"
 version = "0.1.0"
-description = "Reusable domain event simulator for historical and realtime data generation"
+description = "Historical data simulator and realtime Backend traffic producer"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

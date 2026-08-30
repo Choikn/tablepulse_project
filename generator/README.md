@@ -28,9 +28,9 @@ EventPublisher
 [Data Platform TBD]
 ```
 
-`Realtime Pipeline Test Producer`는 위 운영 경로와 별개입니다. 개발,
-contract, pipeline, load, fault-injection 테스트를 위해 synthetic realtime
-event를 생성하지만, 실제 Restaurant 운영 데이터의 Source of Truth는 아닙니다.
+`Realtime Producer`는 Backend의 메뉴 판매 가능 여부를 조회하고 Order API를
+호출하는 가상 customer client입니다. 자체 inventory나 procurement state를
+갖지 않으며 Realtime Event는 Backend transaction/outbox가 생성합니다.
 
 ## 핵심 기능
 
@@ -40,7 +40,7 @@ event를 생성하지만, 실제 Restaurant 운영 데이터의 Source of Truth�
 - Historical Simulator: Store lifecycle, traffic/menu demand, 계절성, Scenario
 - Recipe/BOM 기반 Sales / Inventory / Procurement simulation
 - streaming Historical Event History와 Final Operational Snapshot
-- Realtime Pipeline Test Producer
+- Backend API 기반 Realtime customer traffic producer
 - JSON / Avro Event Contract, Serializer, Writer
 - Business Scenario와 Data Quality Corruption
 
@@ -133,35 +133,34 @@ Historical stream을 끝까지 소비한 뒤에는 `snapshot.json`을 export할 
 있습니다. Snapshot은 EventEnvelope가 아닌 상태 export이며, 현재 inventory,
 pending Purchase Order, effective inventory policy를 담습니다.
 
-### Realtime Pipeline Test Producer
+### Realtime Producer
 
-`app.main`은 Realtime Pipeline Test Producer entry point입니다.
+`app.main`은 Backend API를 호출하는 Realtime Producer entry point입니다.
 
 ```bash
 MODE=realtime \
-SERIALIZER=json \
-WRITERS=stdout \
+BACKEND_URL=http://127.0.0.1:8000 \
 SEED=42 \
 uv run python -m app.main
 ```
 
-file writer 예시:
+실행 속도와 Backend request timeout을 조정할 수 있습니다.
 
 ```bash
 RUN_ID=demo-001 \
 MODE=realtime \
-SERIALIZER=json \
-WRITERS=file \
-LOG_FILE=/tmp/restaurant-events.jsonl \
+BACKEND_URL=http://127.0.0.1:8000 \
+TIME_SCALE=10 \
+REQUEST_TIMEOUT=5 \
 SEED=42 \
 uv run python -m app.main
 ```
 
-Compose에서 Generator만 선택적으로 실행할 수도 있습니다. Generator는
-Backend의 PostgreSQL 상태나 Snapshot을 공유·수정하지 않습니다.
+Compose에서는 Backend가 healthy 상태가 된 뒤 Realtime Producer를 선택적으로
+실행할 수 있습니다.
 
 ```bash
-(cd .. && docker compose --profile pipeline-test up --build generator)
+(cd .. && docker compose --profile realtime-producer up --build realtime-producer)
 ```
 
 ## Event Contract
@@ -199,8 +198,8 @@ Business Scenario는 정상 Event Contract를 유지하면서 특정 운영 조�
 재현합니다. 현재 `normal`, `demand_drop`, `demand_spike`, `stockout`,
 `supplier_delay`, `temporary_closure`를 지원합니다.
 
-Data Quality Corruption은 Business Scenario와 별개인 downstream Reject
-pipeline 테스트용 fault injection입니다.
+Data Quality Corruption utility는 Historical/contract output의 downstream Reject
+검증용이며 Realtime Producer 경로에는 적용되지 않습니다.
 
 ```text
 Valid Domain Event
@@ -212,19 +211,6 @@ Valid Domain Event
 
 Corruption은 Domain Generator가 valid Event를 만든 뒤에만 적용합니다. disabled
 상태에서는 정상 event sequence를 바꾸지 않습니다.
-
-예시:
-
-```bash
-MODE=realtime \
-SCENARIO=demand_spike \
-SERIALIZER=json \
-WRITERS=stdout \
-SEED=42 \
-CORRUPTION_RATE=0.10 \
-CORRUPTION_TYPES=wrong_type,invalid_menu_id \
-uv run python -m app.main
-```
 
 ## 현재 아키텍처 경계
 
@@ -242,21 +228,9 @@ EventPublisher 이후의 데이터 플랫폼 아키텍처는 아직 확정되지
 Kinesis, Firehose, Flink, S3, Iceberg, Glue 등의 후속 데이터 플랫폼 기술과
 구현 순서는 아직 결정되지 않았으며 PLAN.md에서 관리합니다.
 
-Generator의 Kinesis Writer는 Realtime Pipeline Test Producer의 선택적 테스트용
-Writer capability입니다. Backend EventPublisher 이후 transport가 Kinesis로
-결정되었다는 의미는 아닙니다.
-
-선택적 Kinesis Pipeline Test 예시:
-
-```bash
-MODE=realtime \
-SERIALIZER=avro \
-WRITERS=kinesis \
-AWS_REGION=your-region \
-KINESIS_STREAM_NAME=your-stream \
-SEED=42 \
-uv run python -m app.main
-```
+Generator의 Kinesis Writer utility는 Realtime Producer 경로에서 사용되지
+않습니다. Backend EventPublisher 이후 transport가 Kinesis로 결정되었다는 의미도
+아닙니다.
 
 ## 재현성
 

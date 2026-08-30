@@ -1,3 +1,4 @@
+import json
 import random
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -150,6 +151,28 @@ def test_inventory_receive_rejects_non_positive_quantity() -> None:
 
     with pytest.raises(ValueError, match="received quantity"):
         inventory.receive("STORE-001", "ING-001", Decimal("0"))
+
+
+def test_reorder_policy_loader_preserves_field_error_context(tmp_path) -> None:
+    path = tmp_path / "reorder_policies.json"
+    path.write_text(
+        json.dumps(
+            {
+                "reorder_policies": [
+                    {
+                        "store_id": "STORE-001",
+                        "ingredient_id": "ING-001",
+                        "reorder_point": None,
+                        "target_quantity": "20",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="'reorder_point' must be a decimal number"):
+        load_reorder_policies(path)
 
 
 def test_supplier_delay_applies_only_to_new_purchase_orders() -> None:

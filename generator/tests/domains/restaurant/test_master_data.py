@@ -61,3 +61,14 @@ def test_loader_reports_invalid_cross_file_reference(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="unknown menu"):
         load_restaurant_master_data(tmp_path)
+
+
+def test_loader_preserves_decimal_field_error_context(tmp_path) -> None:
+    shutil.copytree(DEFAULT_SEED_DIR, tmp_path, dirs_exist_ok=True)
+    path = tmp_path / "recipes.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["recipes"][0]["quantity"] = None
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="'quantity' must be a decimal number"):
+        load_restaurant_master_data(tmp_path)

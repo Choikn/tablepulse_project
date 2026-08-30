@@ -7,7 +7,7 @@ import random
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
@@ -16,6 +16,7 @@ from restaurant_contract.event import EventEnvelope
 
 from app.domains.restaurant.inventory import InventoryReceipt, InventoryState
 from app.domains.restaurant.models import IngredientUnit, RestaurantMasterData
+from app.domains.restaurant.record_values import decimal_value, required_string
 
 DEFAULT_REORDER_POLICY_PATH = (
     Path(__file__).resolve().parents[3]
@@ -133,10 +134,10 @@ def load_reorder_policies(
 ) -> tuple[ReorderPolicy, ...]:
     return tuple(
         ReorderPolicy(
-            store_id=_required_string(record, "store_id"),
-            ingredient_id=_required_string(record, "ingredient_id"),
-            reorder_point=_decimal_value(record, "reorder_point"),
-            target_quantity=_decimal_value(record, "target_quantity"),
+            store_id=required_string(record, "store_id"),
+            ingredient_id=required_string(record, "ingredient_id"),
+            reorder_point=decimal_value(record, "reorder_point"),
+            target_quantity=decimal_value(record, "target_quantity"),
         )
         for record in _load_records(path, "reorder_policies")
     )
@@ -147,7 +148,7 @@ def load_supplier_lead_time_policies(
 ) -> tuple[SupplierLeadTimePolicy, ...]:
     return tuple(
         SupplierLeadTimePolicy(
-            supplier_id=_required_string(record, "supplier_id"),
+            supplier_id=required_string(record, "supplier_id"),
             lead_time_days=_non_negative_int(record, "lead_time_days"),
         )
         for record in _load_records(path, "supplier_lead_times")
@@ -371,22 +372,6 @@ def _load_records(path: Path, key: str) -> list[dict[str, Any]]:
         msg = f"procurement policy seed must contain a '{key}' list: {path}"
         raise ValueError(msg)
     return records
-
-
-def _required_string(record: dict[str, Any], field_name: str) -> str:
-    value = record.get(field_name)
-    if not isinstance(value, str) or not value:
-        msg = f"'{field_name}' must be a non-empty string"
-        raise ValueError(msg)
-    return value
-
-
-def _decimal_value(record: dict[str, Any], field_name: str) -> Decimal:
-    try:
-        return Decimal(str(record.get(field_name)))
-    except (InvalidOperation, ValueError) as error:
-        msg = f"'{field_name}' must be a decimal number"
-        raise ValueError(msg) from error
 
 
 def _non_negative_int(record: dict[str, Any], field_name: str) -> int:

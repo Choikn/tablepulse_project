@@ -83,17 +83,19 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-  generator:
+  realtime-producer:
     profiles:
-      - pipeline-test
+      - realtime-producer
     build:
       context: .
       dockerfile: generator/Dockerfile
     environment:
       MODE: realtime
-      SERIALIZER: json
-      WRITERS: stdout
+      BACKEND_URL: http://backend:8000
       SEED: "42"
+    depends_on:
+      backend:
+        condition: service_healthy
 
 volumes:
   postgres-data:

@@ -9,7 +9,6 @@ from app.domains.restaurant.profile import (
     MenuSeasonalWeightProfile,
     RestaurantTrafficProfile,
     Season,
-    SeasonalFactorProfile,
     TrafficPeriod,
     WeekdayFactorProfile,
     season_at,
@@ -62,7 +61,7 @@ def test_months_map_to_the_expected_seasons() -> None:
     assert season_at(datetime(2027, 2, 1, tzinfo=SEOUL)) is Season.WINTER
 
 
-def test_seasonal_traffic_and_menu_weights_are_independent() -> None:
+def test_seasonality_changes_menu_weights_but_not_store_traffic() -> None:
     winter = datetime(2026, 1, 5, 12, tzinfo=SEOUL)
     summer = datetime(2026, 7, 6, 12, tzinfo=SEOUL)
     menu_profile = MenuDemandProfile(
@@ -78,7 +77,6 @@ def test_seasonal_traffic_and_menu_weights_are_independent() -> None:
         1.0,
         HourFactorProfile(()),
         WeekdayFactorProfile({}),
-        SeasonalFactorProfile({Season.WINTER: 1.05, Season.SUMMER: 0.95}),
     )
 
     assert menu_profile.weight_for("STORE-001", "MENU-001", winter) > (
@@ -87,7 +85,7 @@ def test_seasonal_traffic_and_menu_weights_are_independent() -> None:
     assert menu_profile.weight_for("STORE-001", "MENU-004", summer) > (
         menu_profile.weight_for("STORE-001", "MENU-004", winter)
     )
-    assert traffic_profile.rate_at(winter) > traffic_profile.rate_at(summer)
+    assert traffic_profile.rate_at(winter) == traffic_profile.rate_at(summer) == 1.0
 
 
 def test_missing_seasonal_configuration_preserves_existing_behavior() -> None:

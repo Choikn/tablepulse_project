@@ -33,13 +33,14 @@ Generator는 synthetic world를 만드는 애플리케이션이다.
 
 - Deterministic Seed Generator: Master Data와 초기 운영 configuration 생성
 - Historical Simulator: streaming Event History와 최종 Operational Snapshot 생성
-- Realtime Pipeline Test Producer: 개발·pipeline·load·fault injection 테스트용
+- Realtime Producer: Backend API를 호출하는 가상 customer traffic client
 - Restaurant Scenario / Data Quality Corruption
 - Event Contract, Serializer, Writer
 
-Realtime Pipeline Test Producer는 실제 restaurant 운영 데이터의 Source of Truth가
-아니다. Historical Simulator 역시 실제 운영 상태를 소유하지 않으며, Historical
-Event History와 final Snapshot을 생성한다.
+Realtime Producer는 inventory, BOM 차감, procurement, receipt, Event 생성을
+소유하지 않는다. Backend의 menu availability를 조회하고 Order API만 호출한다.
+Historical Simulator는 분석용 Event History와 final Snapshot을 생성하기 위한
+독립된 simulation state를 소유한다.
 
 ### Backend
 
@@ -70,10 +71,9 @@ EventPublisher 이후 전송, 처리, 저장소, consumer 아키텍처는 아직
 않았다. 데이터 플랫폼 구현 로드맵은 PLAN의 아키텍처 설계 이후에만
 결정한다.
 
-Generator에 존재하는 `KinesisWriter`는 Pipeline Test Producer 기능이다.
-이는 Backend EventPublisher 이후 transport로 Kinesis를 채택했다는 뜻이
-아니다. Kinesis, Kafka, Firehose, Flink, S3 Bronze/Silver/Gold, Iceberg,
-Glue는 확정된 아키텍처로 가정하지 않는다.
+Generator의 serializer/writer/corruption utility는 Historical output과 contract
+검증용이며 Realtime Producer delivery 경로가 아니다. Kinesis, Kafka, Firehose,
+Flink, S3 Bronze/Silver/Gold, Iceberg, Glue는 확정된 아키텍처로 가정하지 않는다.
 
 ## 3. 책임 분리
 

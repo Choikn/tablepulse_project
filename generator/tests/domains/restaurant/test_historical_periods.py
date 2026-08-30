@@ -25,7 +25,6 @@ from app.domains.restaurant.profile import (
     TrafficPeriod,
     WeekdayFactorProfile,
     create_default_menu_seasonal_profile,
-    create_default_store_seasonal_profile,
 )
 from app.domains.restaurant.sales import SalesInventoryProcessor
 from app.domains.restaurant.schedule import create_restaurant_schedule
@@ -66,7 +65,6 @@ def _traffic_controller(base_rate: float) -> TrafficController:
             weekday_factors=WeekdayFactorProfile(
                 {0: 0.85, 1: 0.95, 2: 1.0, 3: 1.05, 4: 1.30, 5: 1.40, 6: 1.20}
             ),
-            seasonal_factors=create_default_store_seasonal_profile(),
         ),
     )
 
