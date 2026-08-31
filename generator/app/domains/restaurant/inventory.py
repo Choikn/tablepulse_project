@@ -52,6 +52,7 @@ class InventoryBalance:
     ingredient_id: str
     quantity: Decimal
     unit: IngredientUnit
+    version: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +74,7 @@ class InventoryConsumption:
     consumed_quantity: Decimal
     unit: IngredientUnit
     remaining_quantity: Decimal
+    inventory_sequence: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +84,7 @@ class InventoryReceipt:
     received_quantity: Decimal
     unit: IngredientUnit
     remaining_quantity: Decimal
+    inventory_sequence: int
 
 
 def load_initial_inventory(
@@ -236,6 +239,7 @@ class InventoryState:
                 ingredient_id=balance.ingredient_id,
                 quantity=remaining,
                 unit=balance.unit,
+                version=balance.version + 1,
             )
             key = InventoryKey(balance.store_id, balance.ingredient_id)
             self._balances[key] = updated
@@ -246,6 +250,7 @@ class InventoryState:
                     consumed_quantity=requirement.quantity,
                     unit=balance.unit,
                     remaining_quantity=remaining,
+                    inventory_sequence=updated.version,
                 )
             )
         return tuple(consumptions)
@@ -264,6 +269,7 @@ class InventoryState:
             ingredient_id=balance.ingredient_id,
             quantity=remaining,
             unit=balance.unit,
+            version=balance.version + 1,
         )
         self._balances[InventoryKey(store_id, ingredient_id)] = updated
         return InventoryReceipt(
@@ -272,6 +278,7 @@ class InventoryState:
             received_quantity=quantity,
             unit=balance.unit,
             remaining_quantity=remaining,
+            inventory_sequence=updated.version,
         )
 
 

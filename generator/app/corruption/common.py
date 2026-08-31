@@ -47,8 +47,16 @@ def corrupt_common_json(
     elif corruption_type is CorruptionType.NULL_REQUIRED:
         data[sorted(data)[0]] = None
     elif corruption_type is CorruptionType.WRONG_TYPE:
-        field_name = "quantity" if "quantity" in data else sorted(data)[0]
-        data[field_name] = "wrong-type" if field_name == "quantity" else 123
+        field_name = (
+            "quantity"
+            if "quantity" in data
+            else "total_amount"
+            if "total_amount" in data
+            else sorted(data)[0]
+        )
+        data[field_name] = (
+            "wrong-type" if field_name in {"quantity", "total_amount"} else 123
+        )
     elif corruption_type is CorruptionType.INVALID_TIMESTAMP:
         document["occurred_at"] = "not-a-timestamp"
     elif corruption_type is CorruptionType.INVALID_ENUM:

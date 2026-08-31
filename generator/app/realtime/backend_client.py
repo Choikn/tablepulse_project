@@ -21,7 +21,7 @@ class BackendClient(Protocol):
     def available_menus(self, store_id: str) -> tuple[AvailableMenu, ...]: ...
 
     def create_order(
-        self, store_id: str, menu_id: str, quantity: int, idempotency_key: str
+        self, store_id: str, items: tuple[tuple[str, int], ...], idempotency_key: str
     ) -> None: ...
 
 
@@ -60,12 +60,17 @@ class HttpBackendClient:
         return tuple(available)
 
     def create_order(
-        self, store_id: str, menu_id: str, quantity: int, idempotency_key: str
+        self, store_id: str, items: tuple[tuple[str, int], ...], idempotency_key: str
     ) -> None:
         self._request(
             "POST",
             f"/stores/{store_id}/orders",
-            {"menu_id": menu_id, "quantity": quantity},
+            {
+                "items": [
+                    {"menu_id": menu_id, "quantity": quantity}
+                    for menu_id, quantity in items
+                ]
+            },
             {"Idempotency-Key": idempotency_key},
         )
 

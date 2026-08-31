@@ -9,6 +9,7 @@ from threading import Event
 from uuid import UUID
 
 from app.core.clock import SimulationClock
+from app.domains.restaurant.basket import choose_order_items
 from app.domains.restaurant.profile import MenuDemandProfile
 from app.realtime.backend_client import BackendClient, BackendRequestError
 from app.traffic.arrivals import poisson_sample
@@ -63,20 +64,24 @@ class RestaurantRealtimeProducer:
                 menus = self._backend.available_menus(store_id)
                 if not menus:
                     continue
-                menu_ids = tuple(menu.menu_id for menu in menus)
-                weights = tuple(
-                    self._menu_demand.weight_for(store_id, menu_id, simulation_time)
-                    for menu_id in menu_ids
+                requested_items = choose_order_items(
+                    tuple(menu.menu_id for menu in menus),
+                    lambda menu_id, current_store_id=store_id: (
+                        self._menu_demand.weight_for(
+                            current_store_id, menu_id, simulation_time
+                        )
+                    ),
+                    self._rng,
                 )
-                if not any(weights):
+                if not requested_items:
                     continue
-                menu_id = self._rng.choices(menu_ids, weights=weights, k=1)[0]
-                quantity = self._rng.choices(
-                    (1, 2, 3), weights=(0.72, 0.22, 0.06), k=1
-                )[0]
                 try:
                     self._backend.create_order(
-                        store_id, menu_id, quantity, self._idempotency_key()
+                        store_id,
+                        tuple(
+                            (item.menu_id, item.quantity) for item in requested_items
+                        ),
+                        self._idempotency_key(),
                     )
                 except BackendRequestError:
                     # Availability can change between the read and transaction.

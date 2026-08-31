@@ -1,9 +1,11 @@
+from datetime import datetime
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from app.config import Settings
-from app.main import _create_run_id, main
+from app.main import _create_realtime_producer, _create_run_id, main
 
 
 def test_explicit_run_id_is_preserved() -> None:
@@ -32,3 +34,14 @@ def test_main_explains_historical_mode_requires_a_dedicated_runner(
 
     with pytest.raises(ValueError, match="dedicated Historical runner"):
         main()
+
+
+def test_realtime_setup_excludes_operational_closure_scenario() -> None:
+    producer = _create_realtime_producer(
+        Settings.from_env({"SCENARIO": "temporary_closure", "SEED": "42"}),
+        "realtime-test",
+    )
+
+    # The closure is a Historical operational scenario, not a Realtime demand input.
+    closure_time = datetime(2026, 8, 29, 12, tzinfo=ZoneInfo("Asia/Seoul"))
+    assert producer._traffic_by_store["STORE-001"].rate_at(closure_time) > 0

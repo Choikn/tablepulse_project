@@ -133,7 +133,7 @@ def _create_simulator(
                 store.store_id,
                 _ScaledTrafficProfile(
                     create_store_traffic_profile(store, area_by_id[store.area_id]),
-                    traffic_rate_scale * interval_minutes,
+                    traffic_rate_scale,
                 ),
                 scenario,
             ),

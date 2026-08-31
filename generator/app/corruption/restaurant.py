@@ -14,22 +14,22 @@ def corrupt_restaurant_json(
         msg = "canonical restaurant event document must contain object data"
         raise ValueError(msg)
     if corruption_type is CorruptionType.INVALID_MENU_ID:
-        data["menu_id"] = "MENU-UNKNOWN"
+        _first_order_item(data)["menu_id"] = "MENU-UNKNOWN"
     elif corruption_type is CorruptionType.INVALID_INGREDIENT_ID:
         data["ingredient_id"] = "ING-UNKNOWN"
     elif corruption_type is CorruptionType.NEGATIVE_QUANTITY:
         _negative_quantity(data)
     elif corruption_type is CorruptionType.IMPOSSIBLE_PRICE:
-        data["unit_price"] = -1
-        data["total_price"] = -1
+        _first_order_item(data)["unit_price"] = -1
+        data["total_amount"] = -1
     else:
         msg = f"not a restaurant corruption: {corruption_type}"
         raise ValueError(msg)
 
 
 def _negative_quantity(data: dict[str, object]) -> None:
-    if "quantity" in data:
-        data["quantity"] = -1
+    if "items" in data:
+        _first_order_item(data)["quantity"] = -1
         return
     for field_name in ("consumed_quantity", "ordered_quantity", "received_quantity"):
         if field_name in data:
@@ -37,3 +37,11 @@ def _negative_quantity(data: dict[str, object]) -> None:
             return
     msg = "restaurant event has no quantity field to corrupt"
     raise ValueError(msg)
+
+
+def _first_order_item(data: dict[str, object]) -> dict[str, object]:
+    items = data.get("items")
+    if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+        msg = "order_created event has no item to corrupt"
+        raise ValueError(msg)
+    return items[0]

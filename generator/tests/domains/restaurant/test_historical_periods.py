@@ -19,9 +19,9 @@ from app.domains.restaurant.procurement import (
     load_supplier_lead_time_policies,
 )
 from app.domains.restaurant.profile import (
-    HourFactorProfile,
     MenuDemandProfile,
     RestaurantTrafficProfile,
+    TimeOfDayFactorProfile,
     TrafficPeriod,
     WeekdayFactorProfile,
     create_default_menu_seasonal_profile,
@@ -52,7 +52,7 @@ def _traffic_controller(base_rate: float) -> TrafficController:
         create_restaurant_schedule(),
         RestaurantTrafficProfile(
             base_rate=base_rate,
-            hour_factors=HourFactorProfile(
+            time_of_day_factors=TimeOfDayFactorProfile(
                 (
                     TrafficPeriod(time(11), time(11, 30), 0.7),
                     TrafficPeriod(time(11, 30), time(13, 30), 2.2),
@@ -143,12 +143,15 @@ def test_monthly_streaming_statistics_show_traffic_and_menu_patterns() -> None:
 
     for event in _orders(simulator.generate()):
         store_id = event.data["store_id"]
-        menu_id = event.data["menu_id"]
         assert isinstance(store_id, str)
-        assert isinstance(menu_id, str)
         orders_by_store[store_id] += 1
         orders_by_weekday[event.occurred_at.weekday()] += 1
-        menu_orders[menu_id] += 1
+        items = event.data["items"]
+        assert isinstance(items, list)
+        for item in items:
+            menu_id = item["menu_id"]
+            assert isinstance(menu_id, str)
+            menu_orders[menu_id] += 1
         current_time = event.occurred_at.timetz().replace(tzinfo=None)
         if time(11, 30) <= current_time < time(13, 30):
             lunch_orders += 1
@@ -229,12 +232,18 @@ def test_six_month_streaming_shows_seasonal_menu_distribution() -> None:
     summer_orders: Counter[str] = Counter()
 
     for event in _orders(simulator.generate()):
-        menu_id = event.data["menu_id"]
-        assert isinstance(menu_id, str)
+        items = event.data["items"]
+        assert isinstance(items, list)
         if event.occurred_at.month in (1, 2):
-            winter_orders[menu_id] += 1
+            for item in items:
+                menu_id = item["menu_id"]
+                assert isinstance(menu_id, str)
+                winter_orders[menu_id] += 1
         elif event.occurred_at.month == 6:
-            summer_orders[menu_id] += 1
+            for item in items:
+                menu_id = item["menu_id"]
+                assert isinstance(menu_id, str)
+                summer_orders[menu_id] += 1
 
     winter_total = sum(winter_orders.values())
     summer_total = sum(summer_orders.values())

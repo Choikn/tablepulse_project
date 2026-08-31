@@ -1,7 +1,7 @@
 """Streaming historical generation for the restaurant domain.
 
 The traffic rate supplied to this module is the expected number of orders per
-simulation interval (one minute by default).  Events are yielded immediately,
+minute. Events are yielded immediately,
 so callers can serialize and write a long period without retaining it in
 memory.
 """
@@ -150,7 +150,10 @@ class RestaurantHistoricalGenerator:
             if active_store_ids is not None and store_id not in active_store_ids:
                 continue
             order_count = poisson_sample(
-                self._traffic_by_store[store_id].rate_at(now), self._rng
+                self._traffic_by_store[store_id].rate_at(now)
+                * self._interval.total_seconds()
+                / 60,
+                self._rng,
             )
             for _ in range(order_count):
                 order_event = self._order_generator.generate(store_id, now)

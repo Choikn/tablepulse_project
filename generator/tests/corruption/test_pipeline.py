@@ -32,10 +32,10 @@ def _order_event() -> EventEnvelope:
         {
             "order_id": "ORDER-001",
             "store_id": "STORE-001",
-            "menu_id": "MENU-001",
-            "quantity": 2,
-            "unit_price": 9000,
-            "total_price": 18000,
+            "items": [
+                {"menu_id": "MENU-001", "quantity": 2, "unit_price": 9000}
+            ],
+            "total_amount": 18000,
         },
     )
 
@@ -51,11 +51,11 @@ def _consumed_event() -> EventEnvelope:
         {
             "store_id": "STORE-001",
             "order_id": "ORDER-001",
-            "menu_id": "MENU-001",
             "ingredient_id": "ING-001",
             "consumed_quantity": Decimal("150"),
             "unit": "g",
             "remaining_quantity": Decimal("9850"),
+            "inventory_sequence": 1,
         },
     )
 
@@ -85,9 +85,9 @@ def test_schema_invalid_json_is_written_as_raw_corrupted_payload(
     document = json.loads(payload)
 
     if corruption_type == "missing_field":
-        assert "menu_id" not in document["data"]
+        assert "items" not in document["data"]
     else:
-        assert document["data"]["quantity"] == "wrong-type"
+        assert document["data"]["total_amount"] == "wrong-type"
 
     with pytest.raises(ValueError):
         restaurant_contract().normalize(
@@ -118,7 +118,10 @@ def test_referential_invalid_json_remains_contract_valid(
         event, JsonSerializer().serialize(event)
     )[0]
     document = json.loads(payload)
-    invalid_reference_id = document["data"][field_name]
+    if field_name == "menu_id":
+        invalid_reference_id = document["data"]["items"][0][field_name]
+    else:
+        invalid_reference_id = document["data"][field_name]
 
     assert invalid_reference_id == invalid_id
     master_data = load_restaurant_master_data()
@@ -135,12 +138,22 @@ def test_referential_invalid_json_remains_contract_valid(
         event.domain,
         event.occurred_at,
         event.run_id,
-        {**event.data, field_name: invalid_reference_id},
+        (
+            {
+                **event.data,
+                "items": [
+                    {**event.data["items"][0], field_name: invalid_reference_id}
+                ],
+            }
+            if field_name == "menu_id"
+            else {**event.data, field_name: invalid_reference_id}
+        ),
     )
-    assert (
-        restaurant_contract().normalize(referential_invalid_event)["data"][field_name]
-        == invalid_id
-    )
+    normalized = restaurant_contract().normalize(referential_invalid_event)["data"]
+    if field_name == "menu_id":
+        assert normalized["items"][0][field_name] == invalid_id
+    else:
+        assert normalized[field_name] == invalid_id
 
 
 @pytest.mark.parametrize("corruption_type", ["negative_quantity", "impossible_price"])
@@ -155,9 +168,9 @@ def test_business_invalid_json_is_not_a_referential_mutation(
     )
 
     if corruption_type == "negative_quantity":
-        assert document["data"]["quantity"] == -1
+        assert document["data"]["items"][0]["quantity"] == -1
     else:
-        assert document["data"]["unit_price"] == -1
+        assert document["data"]["items"][0]["unit_price"] == -1
 
 
 def test_invalid_timestamp_is_valid_json_but_invalid_time_value() -> None:

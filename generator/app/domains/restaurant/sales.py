@@ -21,8 +21,7 @@ from app.domains.restaurant.models import RestaurantMasterData
 class OrderReference:
     order_id: str
     store_id: str
-    menu_id: str
-    quantity: int
+    items: tuple[tuple[str, int], ...]
 
 
 class RecipeConsumptionCalculator:
@@ -38,18 +37,22 @@ class RecipeConsumptionCalculator:
     def requirements_for(
         self, order: OrderReference
     ) -> tuple[InventoryRequirement, ...]:
-        try:
-            recipe_lines = self._recipes_by_menu[order.menu_id]
-        except KeyError as error:
-            msg = f"recipe does not exist for menu: {order.menu_id}"
-            raise ValueError(msg) from error
+        quantities: dict[str, Decimal] = {}
+        for menu_id, item_quantity in order.items:
+            try:
+                recipe_lines = self._recipes_by_menu[menu_id]
+            except KeyError as error:
+                raise ValueError(
+                    f"recipe does not exist for menu: {menu_id}"
+                ) from error
+            for ingredient_id, quantity in recipe_lines:
+                quantities[ingredient_id] = (
+                    quantities.get(ingredient_id, Decimal("0"))
+                    + quantity * item_quantity
+                )
         return tuple(
-            InventoryRequirement(
-                store_id=order.store_id,
-                ingredient_id=ingredient_id,
-                quantity=quantity * order.quantity,
-            )
-            for ingredient_id, quantity in recipe_lines
+            InventoryRequirement(order.store_id, ingredient_id, quantity)
+            for ingredient_id, quantity in sorted(quantities.items())
         )
 
 
@@ -92,8 +95,7 @@ def _order_reference(order_event: EventEnvelope) -> OrderReference:
     return OrderReference(
         order_id=_data_string(order_event, "order_id"),
         store_id=_data_string(order_event, "store_id"),
-        menu_id=_data_string(order_event, "menu_id"),
-        quantity=_data_quantity(order_event),
+        items=_data_items(order_event),
     )
 
 
@@ -105,12 +107,25 @@ def _data_string(event: EventEnvelope, field_name: str) -> str:
     return value
 
 
-def _data_quantity(event: EventEnvelope) -> int:
-    value = event.data.get("quantity")
-    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        msg = "order_created data field 'quantity' must be a positive integer"
-        raise ValueError(msg)
-    return value
+def _data_items(event: EventEnvelope) -> tuple[tuple[str, int], ...]:
+    value = event.data.get("items")
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("order_created data field 'items' must be a non-empty list")
+    items: list[tuple[str, int]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("order_created items must be objects")
+        menu_id = item.get("menu_id")
+        quantity = item.get("quantity")
+        if (
+            not isinstance(menu_id, str)
+            or not menu_id
+            or not isinstance(quantity, int)
+            or quantity <= 0
+        ):
+            raise ValueError("order_created items must have valid menu_id and quantity")
+        items.append((menu_id, quantity))
+    return tuple(items)
 
 
 def _inventory_consumed_event(
@@ -129,10 +144,10 @@ def _inventory_consumed_event(
         data={
             "store_id": consumption.store_id,
             "order_id": order.order_id,
-            "menu_id": order.menu_id,
             "ingredient_id": consumption.ingredient_id,
             "consumed_quantity": consumption.consumed_quantity,
             "unit": consumption.unit.value,
             "remaining_quantity": consumption.remaining_quantity,
+            "inventory_sequence": consumption.inventory_sequence,
         },
     )

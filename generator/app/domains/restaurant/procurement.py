@@ -77,6 +77,7 @@ class PurchaseOrder:
     ordered_at: datetime
     expected_at: datetime
     run_id: str
+    version: int = 1
 
 
 class PendingPurchaseOrderState:
@@ -326,6 +327,7 @@ def _purchase_order_event(order: PurchaseOrder, occurred_at: datetime) -> EventE
             "ordered_quantity": order.ordered_quantity,
             "unit": order.unit.value,
             "expected_at": order.expected_at,
+            "purchase_order_sequence": order.version,
         },
     )
 
@@ -351,6 +353,8 @@ def _inventory_received_event(
             "received_quantity": receipt.received_quantity,
             "unit": receipt.unit.value,
             "remaining_quantity": receipt.remaining_quantity,
+            "inventory_sequence": receipt.inventory_sequence,
+            "purchase_order_sequence": order.version + 1,
         },
     )
 

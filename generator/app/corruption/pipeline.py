@@ -110,11 +110,11 @@ def _supported_types(serializer_name: str) -> frozenset[CorruptionType]:
 def _applies_to(corruption_type: CorruptionType, event: EventEnvelope) -> bool:
     data = event.data
     if corruption_type is CorruptionType.INVALID_MENU_ID:
-        return "menu_id" in data
+        return event.event_type == "order_created"
     if corruption_type is CorruptionType.INVALID_INGREDIENT_ID:
         return "ingredient_id" in data
     if corruption_type is CorruptionType.INVALID_ENUM:
         return True
     if corruption_type is CorruptionType.IMPOSSIBLE_PRICE:
-        return "unit_price" in data and "total_price" in data
+        return event.event_type == "order_created"
     return True

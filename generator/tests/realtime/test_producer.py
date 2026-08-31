@@ -25,7 +25,7 @@ class FixedClock:
 class RecordingBackend:
     def __init__(self) -> None:
         self.availability_requests: list[str] = []
-        self.orders: list[tuple[str, str, int, str]] = []
+        self.orders: list[tuple[str, tuple[tuple[str, int], ...], str]] = []
 
     def available_menus(self, store_id: str) -> tuple[AvailableMenu, ...]:
         self.availability_requests.append(store_id)
@@ -35,9 +35,9 @@ class RecordingBackend:
         )
 
     def create_order(
-        self, store_id: str, menu_id: str, quantity: int, idempotency_key: str
+        self, store_id: str, items: tuple[tuple[str, int], ...], idempotency_key: str
     ) -> None:
-        self.orders.append((store_id, menu_id, quantity, idempotency_key))
+        self.orders.append((store_id, items, idempotency_key))
 
 
 def test_realtime_producer_queries_backend_and_submits_only_an_order(
@@ -64,9 +64,9 @@ def test_realtime_producer_queries_backend_and_submits_only_an_order(
 
     assert backend.availability_requests == ["STORE-001"]
     assert len(backend.orders) == 1
-    store_id, menu_id, quantity, idempotency_key = backend.orders[0]
-    assert (store_id, menu_id) == ("STORE-001", "MENU-004")
-    assert quantity in (1, 2, 3)
+    store_id, items, idempotency_key = backend.orders[0]
+    assert store_id == "STORE-001"
+    assert items == (("MENU-004", 1),)
     assert idempotency_key.startswith("run-001:")
     assert not hasattr(producer, "_inventory")
     assert not hasattr(producer, "_sales_processor")

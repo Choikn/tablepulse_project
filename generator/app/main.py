@@ -19,6 +19,7 @@ from app.domains.restaurant.scenarios import (
     ScenarioSchedule,
     ScenarioTrafficProfile,
     create_restaurant_scenario,
+    customer_demand_scenario,
 )
 from app.domains.restaurant.schedule import create_restaurant_schedule
 from app.realtime.backend_client import HttpBackendClient
@@ -47,14 +48,17 @@ def _create_realtime_producer(
 ) -> RestaurantRealtimeProducer:
     master_data = load_restaurant_master_data()
     scenario = create_restaurant_scenario(settings.scenario)
+    demand_scenario = customer_demand_scenario(scenario)
     area_by_id = {area.area_id: area for area in master_data.areas}
     traffic_by_store = {
         store.store_id: TrafficController(
-            ScenarioSchedule(store.store_id, create_restaurant_schedule(), scenario),
+            ScenarioSchedule(
+                store.store_id, create_restaurant_schedule(), demand_scenario
+            ),
             ScenarioTrafficProfile(
                 store.store_id,
                 create_store_traffic_profile(store, area_by_id[store.area_id]),
-                scenario,
+                demand_scenario,
             ),
         )
         for store in master_data.stores
@@ -63,7 +67,7 @@ def _create_realtime_producer(
     return RestaurantRealtimeProducer(
         clock=_create_clock(settings),
         traffic_by_store=traffic_by_store,
-        menu_demand=create_menu_demand_profile(master_data, scenario),
+        menu_demand=create_menu_demand_profile(master_data, demand_scenario),
         backend=HttpBackendClient(settings.backend_url, settings.request_timeout),
         rng=random.Random(settings.seed),
         run_id=run_id,

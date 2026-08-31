@@ -1,4 +1,4 @@
-"""Generator-produced Snapshot v1 must remain readable at the Backend boundary."""
+"""Generator-produced Snapshot 1.1 remains readable at the Backend boundary."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -12,10 +12,10 @@ from app.domains.restaurant.procurement import PurchaseOrder, ReorderPolicy
 from app.domains.restaurant.snapshot import HistoricalOperationalSnapshot
 
 
-def test_backend_loader_accepts_generator_snapshot_v1(tmp_path) -> None:
+def test_backend_loader_accepts_generator_snapshot_v1_1(tmp_path) -> None:
     timestamp = datetime(2026, 8, 27, tzinfo=ZoneInfo("Asia/Seoul"))
     snapshot = HistoricalOperationalSnapshot(
-        "1.0",
+        "1.1",
         timestamp,
         "generator-run",
         (

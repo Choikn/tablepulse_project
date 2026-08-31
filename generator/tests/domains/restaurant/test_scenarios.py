@@ -33,6 +33,7 @@ from app.domains.restaurant.scenarios import (
     TemporaryClosureWindow,
     apply_initial_inventory_overrides,
     create_restaurant_scenario,
+    customer_demand_scenario,
 )
 from app.traffic.controller import TrafficController
 from app.traffic.profile import ConstantTrafficProfile
@@ -232,6 +233,29 @@ def test_normal_scenario_matches_unmodified_profile_behavior() -> None:
     )
 
 
+def test_customer_demand_scenario_excludes_operational_windows() -> None:
+    scenario = RestaurantScenario(
+        ScenarioName.SUPPLIER_DELAY,
+        traffic_windows=(ScenarioWindow(START_AT, END_AT, "STORE-001", 1.5),),
+        menu_windows=(ScenarioWindow(START_AT, END_AT, "STORE-001", 1.8, "MENU-001"),),
+        initial_inventory_overrides=(
+            InitialInventoryOverride("STORE-001", "ING-001", Decimal("100")),
+        ),
+        supplier_delay_windows=(SupplierDelayWindow(START_AT, END_AT, "SUP-001", 5),),
+        temporary_closure_windows=(
+            TemporaryClosureWindow(START_AT, END_AT, "STORE-001"),
+        ),
+    )
+
+    demand = customer_demand_scenario(scenario)
+
+    assert demand.store_traffic_multiplier_at("STORE-001", START_AT) == 1.5
+    assert demand.menu_weight_multiplier_at("STORE-001", "MENU-001", START_AT) == 1.8
+    assert demand.initial_inventory_overrides == ()
+    assert demand.supplier_delay_windows == ()
+    assert demand.temporary_closure_windows == ()
+
+
 def test_stockout_override_preserves_inventory_and_suppresses_consumption() -> None:
     master_data = load_restaurant_master_data()
     scenario = RestaurantScenario(
@@ -254,8 +278,10 @@ def test_stockout_override_preserves_inventory_and_suppresses_consumption() -> N
         {
             "order_id": "order-001",
             "store_id": "STORE-001",
-            "menu_id": "MENU-001",
-            "quantity": 1,
+                "items": [
+                    {"menu_id": "MENU-001", "quantity": 1, "unit_price": 9300}
+                ],
+                "total_amount": 9300,
         },
     )
     processor = SalesInventoryProcessor(master_data, inventory, random.Random(42))

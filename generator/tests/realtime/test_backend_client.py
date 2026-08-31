@@ -51,11 +51,13 @@ def test_http_backend_client_posts_order_with_idempotency_key(monkeypatch) -> No
     monkeypatch.setattr("app.realtime.backend_client.urlopen", respond)
 
     HttpBackendClient("http://backend:8000/", 2).create_order(
-        "STORE-001", "MENU-004", 2, "run-001:request-001"
+        "STORE-001", (("MENU-004", 2),), "run-001:request-001"
     )
 
     request = requests[0]
     assert request.full_url.endswith("/stores/STORE-001/orders")
     assert request.method == "POST"
-    assert json.loads(request.data) == {"menu_id": "MENU-004", "quantity": 2}
+    assert json.loads(request.data) == {
+        "items": [{"menu_id": "MENU-004", "quantity": 2}]
+    }
     assert request.headers["Idempotency-key"] == "run-001:request-001"

@@ -18,11 +18,11 @@ def test_json_serializer_returns_utf8_payload_with_datetime_and_decimal() -> Non
         {
             "store_id": "STORE-001",
             "order_id": "ORDER-001",
-            "menu_id": "MENU-001",
             "ingredient_id": "ING-001",
             "consumed_quantity": Decimal("1.50"),
             "unit": "g",
             "remaining_quantity": Decimal("12.50"),
+            "inventory_sequence": 1,
         },
     )
 
