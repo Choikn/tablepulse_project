@@ -55,14 +55,14 @@ def main() -> None:
         base_url,
         "POST",
         "/stores/STORE-001/orders",
-        {"menu_id": "MENU-001", "quantity": 1},
+        {"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         {"Idempotency-Key": key},
     )
     replay = _request(
         base_url,
         "POST",
         "/stores/STORE-001/orders",
-        {"menu_id": "MENU-001", "quantity": 1},
+        {"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         {"Idempotency-Key": key},
     )
     _require(order == replay, "Idempotency replay response differs")
@@ -120,7 +120,7 @@ def _verify_pending_worker_recovery(
         base_url,
         "POST",
         "/stores/STORE-001/orders",
-        {"menu_id": "MENU-001", "quantity": 1},
+        {"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         {"Idempotency-Key": key},
     )
     _require(

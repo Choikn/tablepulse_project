@@ -11,7 +11,7 @@ from backend.app.state import PurchaseOrderStatus, StoreInitializationStatus
 from fastapi.testclient import TestClient
 
 
-def test_master_seed_and_historical_snapshot_v1_load(settings) -> None:
+def test_master_seed_and_historical_snapshot_v1_1_load(settings) -> None:
     master_data = load_master_data(settings.master_data_dir)
     snapshot = load_historical_snapshot(settings.snapshot_path)
 
@@ -19,7 +19,7 @@ def test_master_seed_and_historical_snapshot_v1_load(settings) -> None:
         "STORE-001",
         "STORE-002",
     }
-    assert snapshot.snapshot_schema_version == "1.0"
+    assert snapshot.snapshot_schema_version == "1.1"
     assert snapshot.inventory[0].quantity == Decimal("12345.5")
 
 

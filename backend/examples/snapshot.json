@@ -1,5 +1,5 @@
 {
-  "snapshot_schema_version": "1.0",
+  "snapshot_schema_version": "1.1",
   "snapshot_at": "2026-08-27T00:00:00+09:00",
   "run_id": "local-integration-snapshot-001",
   "inventory": [
@@ -7,25 +7,29 @@
       "store_id": "STORE-001",
       "ingredient_id": "ING-001",
       "quantity": "10150",
-      "unit": "g"
+      "unit": "g",
+      "version": 0
     },
     {
       "store_id": "STORE-001",
       "ingredient_id": "ING-002",
       "quantity": "1000",
-      "unit": "g"
+      "unit": "g",
+      "version": 0
     },
     {
       "store_id": "STORE-001",
       "ingredient_id": "ING-003",
       "quantity": "1000",
-      "unit": "g"
+      "unit": "g",
+      "version": 0
     },
     {
       "store_id": "STORE-001",
       "ingredient_id": "ING-004",
       "quantity": "1000",
-      "unit": "g"
+      "unit": "g",
+      "version": 0
     }
   ],
   "pending_purchase_orders": [],

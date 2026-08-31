@@ -1,4 +1,4 @@
-"""One-time Historical Snapshot v1 bootstrap for PostgreSQL operational state."""
+"""One-time Historical Snapshot 1.1 bootstrap for PostgreSQL operational state."""
 
 from __future__ import annotations
 
@@ -82,6 +82,7 @@ def bootstrap_postgres_from_snapshot(
                     ingredient_id=balance.ingredient_id,
                     quantity=balance.quantity,
                     unit=balance.unit,
+                    version=balance.version,
                 )
             )
             session.add(
@@ -120,6 +121,7 @@ def bootstrap_postgres_from_snapshot(
                 expected_at=purchase_order.expected_at,
                 run_id=purchase_order.run_id,
                 status="ORDERED",
+                version=purchase_order.version,
             )
             for purchase_order in snapshot.pending_purchase_orders
         )

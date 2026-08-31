@@ -12,6 +12,7 @@ from backend.app.schemas import (
     InventoryResponse,
     MenuAvailabilityItemResponse,
     MenuAvailabilityResponse,
+    OrderItemResponse,
     OrderResponse,
     PurchaseOrderResponse,
     PurchaseOrdersResponse,
@@ -118,22 +119,28 @@ def create_router(
         if isinstance(service, PostgresOperationalMutationService):
             order = service.create_order(
                 store_id,
-                request.menu_id,
-                request.quantity,
+                tuple((item.menu_id, item.quantity) for item in request.items),
                 idempotency_key=idempotency_key,
             )
         elif isinstance(service, OperationalStateService):
             # File mode intentionally retains its pre-D7-D non-idempotent behavior.
-            order = service.create_order(store_id, request.menu_id, request.quantity)
+            order = service.create_order(
+                store_id, tuple((item.menu_id, item.quantity) for item in request.items)
+            )
         else:
             raise RuntimeError("configured service does not support mutations")
         return OrderResponse(
             order_id=order.order_id,
             store_id=order.store_id,
-            menu_id=order.menu_id,
-            quantity=order.quantity,
-            unit_price=order.unit_price,
-            total_price=order.total_price,
+            items=[
+                OrderItemResponse(
+                    menu_id=item.menu_id,
+                    quantity=item.quantity,
+                    unit_price=item.unit_price,
+                )
+                for item in order.items
+            ],
+            total_amount=order.total_amount,
             created_at=order.created_at,
             status=order.status,
         )

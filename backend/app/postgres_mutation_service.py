@@ -14,13 +14,19 @@ from backend.app.db_models import (
     InventoryMovementRecord,
     InventoryPolicyRecord,
     InventoryRecord,
+    OrderItemRecord,
     OrderRecord,
     OutboxEventRecord,
     PurchaseOrderRecord,
 )
 from backend.app.master_data import BackendMasterData, StoreMenu
 from backend.app.postgres_read_service import PostgresOperationalReadService
-from backend.app.service import OperationalApiError, OrderView, ReceiptView
+from backend.app.service import (
+    OperationalApiError,
+    OrderItemView,
+    OrderView,
+    ReceiptView,
+)
 from backend.app.state import OrderStatus, PurchaseOrderStatus
 from restaurant_contract.event import EventEnvelope
 from restaurant_contract.validator import restaurant_contract
@@ -52,16 +58,19 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
     def create_order(
         self,
         store_id: str,
-        menu_id: str,
-        quantity: int,
+        items: tuple[tuple[str, int], ...],
         *,
         idempotency_key: str | None = None,
     ) -> OrderView:
+        if not items or len({menu_id for menu_id, _ in items}) != len(items):
+            raise OperationalApiError(
+                422, "INVALID_ORDER_ITEMS", "items must be unique"
+            )
         transaction_time = self._now()
         with self._session_factory.begin() as session:
             reservation: IdempotencyRequestRecord | None = None
             if idempotency_key is not None:
-                fingerprint = _order_request_fingerprint(menu_id, quantity)
+                fingerprint = _order_request_fingerprint(items)
                 reservation_or_replay = self._reserve_or_replay_order(
                     session,
                     store_id,
@@ -73,21 +82,24 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
                     return reservation_or_replay
                 reservation = reservation_or_replay
             self._validate_store(session, store_id)
-            store_menu = self._active_store_menu(store_id, menu_id)
-            requirements = self._requirements_for(store_menu.menu_id, quantity)
+            store_menus = tuple(
+                self._active_store_menu(store_id, menu_id) for menu_id, _ in items
+            )
+            requirements = self._requirements_for_items(store_menus, items)
             inventory_records = self._locked_inventory_records(
                 session,
                 store_id,
                 tuple(ingredient_id for ingredient_id, _ in requirements),
             )
-            self._assert_sufficient_inventory(requirements, inventory_records, menu_id)
+            self._assert_sufficient_inventory(requirements, inventory_records, "order")
+            total_amount = sum(
+                store_menu.unit_price * quantity
+                for store_menu, (_, quantity) in zip(store_menus, items, strict=True)
+            )
             order = OrderRecord(
                 order_id=self._id_factory(),
                 store_id=store_id,
-                menu_id=menu_id,
-                quantity=quantity,
-                unit_price=store_menu.unit_price,
-                total_price=store_menu.unit_price * quantity,
+                total_amount=total_amount,
                 created_at=transaction_time,
                 status=OrderStatus.CONFIRMED.value,
             )
@@ -95,12 +107,23 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
             # The completed idempotency row has an operational FK to this Order.
             # Flush its INSERT before assigning reservation.order_id below.
             session.flush()
+            session.add_all(
+                OrderItemRecord(
+                    order_item_id=uuid4(),
+                    order_id=order.order_id,
+                    menu_id=store_menu.menu_id,
+                    quantity=quantity,
+                    unit_price=store_menu.unit_price,
+                )
+                for store_menu, (_, quantity) in zip(store_menus, items, strict=True)
+            )
             by_ingredient = {
                 record.ingredient_id: record for record in inventory_records
             }
             for ingredient_id, consumed_quantity in requirements:
                 inventory = by_ingredient[ingredient_id]
                 inventory.quantity -= consumed_quantity
+                inventory.version += 1
                 session.add(
                     InventoryMovementRecord(
                         movement_id=uuid4(),
@@ -125,7 +148,9 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
                 session,
                 (
                     (
-                        self._order_created_event(order, transaction_time),
+                        self._order_created_event(
+                            order, store_menus, items, transaction_time
+                        ),
                         "ORDER",
                         order.order_id,
                     ),
@@ -136,6 +161,7 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
                                 by_ingredient[ingredient_id],
                                 ingredient_id,
                                 consumed_quantity,
+                                by_ingredient[ingredient_id].version,
                                 transaction_time,
                             ),
                             "ORDER",
@@ -159,10 +185,13 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
             result = OrderView(
                 order.order_id,
                 order.store_id,
-                order.menu_id,
-                order.quantity,
-                order.unit_price,
-                order.total_price,
+                tuple(
+                    OrderItemView(store_menu.menu_id, quantity, store_menu.unit_price)
+                    for store_menu, (_, quantity) in zip(
+                        store_menus, items, strict=True
+                    )
+                ),
+                order.total_amount,
                 order.created_at,
                 OrderStatus.CONFIRMED,
             )
@@ -180,9 +209,7 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
         fingerprint: str,
         transaction_time: datetime,
     ) -> IdempotencyRequestRecord | OrderView:
-        existing = self._locked_idempotency_request(
-            session, store_id, idempotency_key
-        )
+        existing = self._locked_idempotency_request(session, store_id, idempotency_key)
         if existing is not None:
             return self._replay_order(existing, fingerprint, session)
         try:
@@ -242,13 +269,19 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
         order = session.get(OrderRecord, request.order_id)
         if order is None:
             raise RuntimeError("idempotency request references a missing order")
+        order_items = session.scalars(
+            select(OrderItemRecord)
+            .where(OrderItemRecord.order_id == order.order_id)
+            .order_by(OrderItemRecord.menu_id)
+        ).all()
         return OrderView(
             order.order_id,
             order.store_id,
-            order.menu_id,
-            order.quantity,
-            order.unit_price,
-            order.total_price,
+            tuple(
+                OrderItemView(item.menu_id, item.quantity, item.unit_price)
+                for item in order_items
+            ),
+            order.total_amount,
             order.created_at.astimezone(self._now().tzinfo),
             OrderStatus(order.status),
         )
@@ -303,8 +336,10 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
                     f"{purchase_order_id} unit does not match the inventory balance",
                 )
             inventory.quantity += purchase_order.ordered_quantity
+            inventory.version += 1
             purchase_order.status = PurchaseOrderStatus.RECEIVED.value
             purchase_order.received_at = transaction_time
+            purchase_order.version += 1
             session.add(
                 InventoryMovementRecord(
                     movement_id=uuid4(),
@@ -324,7 +359,7 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
                 (
                     (
                         self._inventory_received_event(
-                            purchase_order, inventory.quantity, transaction_time
+                            purchase_order, inventory, transaction_time
                         ),
                         "PURCHASE_ORDER",
                         purchase_order.purchase_order_id,
@@ -355,15 +390,19 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
             menu_id,
         )
 
-    def _requirements_for(
-        self, menu_id: str, quantity: int
+    def _requirements_for_items(
+        self, store_menus: tuple[StoreMenu, ...], items: tuple[tuple[str, int], ...]
     ) -> tuple[tuple[str, Decimal], ...]:
-        return tuple(
-            (ingredient_id, recipe_quantity * quantity)
-            for ingredient_id, recipe_quantity in sorted(
-                self._recipes_by_menu[menu_id], key=lambda item: item[0]
-            )
-        )
+        requirements: dict[str, Decimal] = {}
+        for store_menu, (_, quantity) in zip(store_menus, items, strict=True):
+            for ingredient_id, recipe_quantity in self._recipes_by_menu[
+                store_menu.menu_id
+            ]:
+                requirements[ingredient_id] = (
+                    requirements.get(ingredient_id, Decimal("0"))
+                    + recipe_quantity * quantity
+                )
+        return tuple(sorted(requirements.items()))
 
     @staticmethod
     def _locked_inventory_records(
@@ -469,7 +508,11 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
         return True
 
     def _order_created_event(
-        self, order: OrderRecord, occurred_at: datetime
+        self,
+        order: OrderRecord,
+        store_menus: tuple[StoreMenu, ...],
+        items: tuple[tuple[str, int], ...],
+        occurred_at: datetime,
     ) -> EventEnvelope:
         return EventEnvelope(
             "1.0",
@@ -481,10 +524,17 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
             {
                 "order_id": order.order_id,
                 "store_id": order.store_id,
-                "menu_id": order.menu_id,
-                "quantity": order.quantity,
-                "unit_price": order.unit_price,
-                "total_price": order.total_price,
+                "items": [
+                    {
+                        "menu_id": store_menu.menu_id,
+                        "quantity": quantity,
+                        "unit_price": store_menu.unit_price,
+                    }
+                    for store_menu, (_, quantity) in zip(
+                        store_menus, items, strict=True
+                    )
+                ],
+                "total_amount": order.total_amount,
             },
         )
 
@@ -494,6 +544,7 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
         inventory: InventoryRecord,
         ingredient_id: str,
         consumed_quantity: Decimal,
+        inventory_sequence: int,
         occurred_at: datetime,
     ) -> EventEnvelope:
         return EventEnvelope(
@@ -506,11 +557,11 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
             {
                 "store_id": order.store_id,
                 "order_id": order.order_id,
-                "menu_id": order.menu_id,
                 "ingredient_id": ingredient_id,
                 "consumed_quantity": consumed_quantity,
                 "unit": inventory.unit,
                 "remaining_quantity": inventory.quantity,
+                "inventory_sequence": inventory_sequence,
             },
         )
 
@@ -532,13 +583,14 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
                 "ordered_quantity": purchase_order.ordered_quantity,
                 "unit": purchase_order.unit,
                 "expected_at": purchase_order.expected_at,
+                "purchase_order_sequence": purchase_order.version,
             },
         )
 
     def _inventory_received_event(
         self,
         purchase_order: PurchaseOrderRecord,
-        remaining_quantity: Decimal,
+        inventory: InventoryRecord,
         occurred_at: datetime,
     ) -> EventEnvelope:
         return EventEnvelope(
@@ -555,7 +607,9 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
                 "ingredient_id": purchase_order.ingredient_id,
                 "received_quantity": purchase_order.ordered_quantity,
                 "unit": purchase_order.unit,
-                "remaining_quantity": remaining_quantity,
+                "remaining_quantity": inventory.quantity,
+                "inventory_sequence": inventory.version,
+                "purchase_order_sequence": purchase_order.version,
             },
         )
 
@@ -585,9 +639,14 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
             )
 
 
-def _order_request_fingerprint(menu_id: str, quantity: int) -> str:
+def _order_request_fingerprint(items: tuple[tuple[str, int], ...]) -> str:
     canonical_request = json.dumps(
-        {"menu_id": menu_id, "quantity": quantity},
+        {
+            "items": [
+                {"menu_id": menu_id, "quantity": quantity}
+                for menu_id, quantity in items
+            ]
+        },
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,

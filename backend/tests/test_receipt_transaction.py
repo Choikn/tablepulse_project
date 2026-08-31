@@ -128,7 +128,8 @@ def test_order_and_receipt_persist_across_restarts(
     with TestClient(first_app) as client:
         assert (
             client.post(
-                "/stores/STORE-001/orders", json={"menu_id": "MENU-001", "quantity": 1}
+                "/stores/STORE-001/orders",
+                json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
             ).status_code
             == 201
         )
@@ -214,6 +215,7 @@ def _add_store_two_inventory(path: Path) -> None:
             "ingredient_id": "ING-001",
             "quantity": "100",
             "unit": "g",
+            "version": 0,
         }
     )
     path.write_text(json.dumps(document), encoding="utf-8")

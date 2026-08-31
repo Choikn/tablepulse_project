@@ -251,10 +251,10 @@ def _insert_pending_order_event(
         {
             "order_id": "ORDER-001",
             "store_id": "STORE-001",
-            "menu_id": "MENU-001",
-            "quantity": 1,
-            "unit_price": 9000,
-            "total_price": 9000,
+            "items": [
+                {"menu_id": "MENU-001", "quantity": 1, "unit_price": 9000}
+            ],
+            "total_amount": 9000,
         },
     )
     document = payload or restaurant_contract().normalize(event)

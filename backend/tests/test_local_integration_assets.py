@@ -5,12 +5,12 @@ from pathlib import Path
 from backend.app.snapshot import load_historical_snapshot
 
 
-def test_local_integration_snapshot_is_historical_snapshot_v1() -> None:
+def test_local_integration_snapshot_is_historical_snapshot_v1_1() -> None:
     root = Path(__file__).resolve().parents[2]
     path = root / "backend/examples/snapshot.json"
     snapshot = load_historical_snapshot(path)
 
-    assert snapshot.snapshot_schema_version == "1.0"
+    assert snapshot.snapshot_schema_version == "1.1"
     assert snapshot.run_id == "local-integration-snapshot-001"
     assert snapshot.inventory[0].store_id == "STORE-001"
     assert snapshot.inventory[0].quantity == 10150

@@ -1,4 +1,4 @@
-"""Historical Snapshot v1 to Backend RuntimeState bootstrap adapter."""
+"""Historical Snapshot to Backend RuntimeState bootstrap adapter."""
 
 from __future__ import annotations
 
@@ -41,7 +41,11 @@ def bootstrap_from_snapshot(
         snapshot.run_id,
         tuple(
             RuntimeInventory(
-                item.store_id, item.ingredient_id, item.quantity, item.unit
+                item.store_id,
+                item.ingredient_id,
+                item.quantity,
+                item.unit,
+                item.version,
             )
             for item in snapshot.inventory
         ),
@@ -66,6 +70,8 @@ def bootstrap_from_snapshot(
                 item.expected_at,
                 item.run_id,
                 PurchaseOrderStatus.ORDERED,
+                None,
+                item.version,
             )
             for item in snapshot.pending_purchase_orders
         ),

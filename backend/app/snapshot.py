@@ -1,4 +1,4 @@
-"""Reader for Generator HistoricalOperationalSnapshot v1 JSON exports."""
+"""Reader for Generator HistoricalOperationalSnapshot JSON exports."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-SNAPSHOT_SCHEMA_VERSION = "1.0"
+SNAPSHOT_SCHEMA_VERSION = "1.1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +18,7 @@ class SnapshotInventory:
     ingredient_id: str
     quantity: Decimal
     unit: str
+    version: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +32,7 @@ class SnapshotPurchaseOrder:
     ordered_at: datetime
     expected_at: datetime
     run_id: str
+    version: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +54,7 @@ class HistoricalSnapshot:
 
 
 def load_historical_snapshot(path: Path) -> HistoricalSnapshot:
-    """Read the existing HistoricalOperationalSnapshot v1 contract."""
+    """Read the HistoricalOperationalSnapshot 1.1 contract."""
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as error:
@@ -83,6 +85,7 @@ def _inventory(item: dict[str, Any]) -> SnapshotInventory:
         _string(item, "ingredient_id"),
         _decimal(item, "quantity"),
         _string(item, "unit"),
+        _non_negative_int(item, "version"),
     )
 
 
@@ -97,6 +100,7 @@ def _purchase_order(item: dict[str, Any]) -> SnapshotPurchaseOrder:
         _datetime(item, "ordered_at"),
         _datetime(item, "expected_at"),
         _string(item, "run_id"),
+        _positive_int(item, "version"),
     )
 
 
@@ -128,6 +132,20 @@ def _decimal(document: dict[str, Any], name: str) -> Decimal:
         return Decimal(_string(document, name))
     except InvalidOperation as error:
         raise ValueError(f"snapshot '{name}' must be a decimal string") from error
+
+
+def _non_negative_int(document: dict[str, Any], name: str) -> int:
+    value = document.get(name)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"snapshot '{name}' must be a non-negative integer")
+    return value
+
+
+def _positive_int(document: dict[str, Any], name: str) -> int:
+    value = _non_negative_int(document, name)
+    if value == 0:
+        raise ValueError(f"snapshot '{name}' must be positive")
+    return value
 
 
 def _datetime(document: dict[str, Any], name: str) -> datetime:
