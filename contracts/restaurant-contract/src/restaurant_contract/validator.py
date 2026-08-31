@@ -11,11 +11,10 @@ from restaurant_contract.event import EventEnvelope
 SCHEMA_VERSION = "1.0"
 
 _STRING_FIELDS: dict[str, tuple[str, ...]] = {
-    "order_created": ("order_id", "store_id", "menu_id"),
+    "order_created": ("order_id", "store_id"),
     "inventory_consumed": (
         "store_id",
         "order_id",
-        "menu_id",
         "ingredient_id",
         "unit",
     ),
@@ -35,7 +34,10 @@ _STRING_FIELDS: dict[str, tuple[str, ...]] = {
     ),
 }
 _INTEGER_FIELDS: dict[str, tuple[str, ...]] = {
-    "order_created": ("quantity", "unit_price", "total_price"),
+    "order_created": ("total_amount",),
+    "inventory_consumed": ("inventory_sequence",),
+    "purchase_order_created": ("purchase_order_sequence",),
+    "inventory_received": ("inventory_sequence", "purchase_order_sequence"),
 }
 _DECIMAL_FIELDS: dict[str, tuple[str, ...]] = {
     "inventory_consumed": ("consumed_quantity", "remaining_quantity"),
@@ -102,6 +104,8 @@ class RestaurantEventContract:
             | set(_DECIMAL_FIELDS.get(event_type, ()))
             | set(_TIMESTAMP_FIELDS.get(event_type, ()))
         )
+        if event_type == "order_created":
+            expected_fields.add("items")
         actual_fields = set(data)
         if actual_fields != expected_fields:
             msg = (
@@ -123,6 +127,8 @@ class RestaurantEventContract:
                 msg = f"{field_name} must be a timezone-aware datetime"
                 raise ValueError(msg)
             normalized[field_name] = _aware_iso(value, field_name)
+        if event_type == "order_created":
+            normalized["items"] = _order_items(data.get("items"))
         return normalized
 
 
@@ -131,6 +137,34 @@ def _non_empty_string(value: object, field_name: str) -> str:
         msg = f"{field_name} must be a non-empty string"
         raise ValueError(msg)
     return value
+
+
+def _order_items(value: object) -> list[dict[str, object]]:
+    if not isinstance(value, list) or not value:
+        raise ValueError("order_created data field 'items' must be a non-empty list")
+    normalized: list[dict[str, object]] = []
+    menu_ids: set[str] = set()
+    for item in value:
+        if not isinstance(item, Mapping) or set(item) != {
+            "menu_id",
+            "quantity",
+            "unit_price",
+        }:
+            raise ValueError(
+                "order_created items must contain menu_id, quantity, unit_price"
+            )
+        menu_id = _non_empty_string(item["menu_id"], "items.menu_id")
+        if menu_id in menu_ids:
+            raise ValueError("order_created items must not duplicate menu_id")
+        menu_ids.add(menu_id)
+        normalized.append(
+            {
+                "menu_id": menu_id,
+                "quantity": _positive_integer(item["quantity"], "items.quantity"),
+                "unit_price": _positive_integer(item["unit_price"], "items.unit_price"),
+            }
+        )
+    return normalized
 
 
 def _positive_integer(value: object, field_name: str) -> int:
