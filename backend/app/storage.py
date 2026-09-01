@@ -18,6 +18,7 @@ from backend.app.state import (
     RuntimeInventory,
     RuntimeInventoryPolicy,
     RuntimeOrder,
+    RuntimeOrderItem,
     RuntimePurchaseOrder,
     RuntimeState,
     StoreInitializationStatus,
@@ -117,6 +118,7 @@ def _inventory(item: dict[str, Any]) -> RuntimeInventory:
         _string(item, "ingredient_id"),
         _decimal(item, "quantity"),
         _string(item, "unit"),
+        _non_negative_int(item, "version"),
     )
 
 
@@ -149,6 +151,7 @@ def _purchase_order(item: dict[str, Any]) -> RuntimePurchaseOrder:
         _string(item, "run_id"),
         status,
         datetime.fromisoformat(received_at) if received_at else None,
+        _positive_int(item, "version"),
     )
 
 
@@ -161,10 +164,15 @@ def _order(item: dict[str, Any]) -> RuntimeOrder:
     return RuntimeOrder(
         _string(item, "order_id"),
         _string(item, "store_id"),
-        _string(item, "menu_id"),
-        _positive_int(item, "quantity"),
-        _positive_int(item, "unit_price"),
-        _positive_int(item, "total_price"),
+        tuple(
+            RuntimeOrderItem(
+                _string(line, "menu_id"),
+                _positive_int(line, "quantity"),
+                _positive_int(line, "unit_price"),
+            )
+            for line in _records(item, "items")
+        ),
+        _positive_int(item, "total_amount"),
         _datetime(item, "created_at"),
         status,
     )
@@ -201,6 +209,13 @@ def _positive_int(document: dict[str, Any], name: str) -> int:
     value = document.get(name)
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise ValueError(f"runtime state '{name}' must be a positive integer")
+    return value
+
+
+def _non_negative_int(document: dict[str, Any], name: str) -> int:
+    value = document.get(name)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"runtime state '{name}' must be a non-negative integer")
     return value
 
 

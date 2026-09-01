@@ -68,6 +68,7 @@ class InventoryRecord(Base):
     ingredient_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     quantity: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
     unit: Mapped[str] = mapped_column(String(30), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class InventoryMovementRecord(Base):
@@ -136,22 +137,34 @@ class InventoryPolicyRecord(Base):
 class OrderRecord(Base):
     __tablename__ = "orders"
     __table_args__ = (
-        CheckConstraint("quantity > 0", name="ck_orders_positive_quantity"),
-        CheckConstraint("unit_price > 0", name="ck_orders_positive_unit_price"),
-        CheckConstraint("total_price > 0", name="ck_orders_positive_total_price"),
+        CheckConstraint("total_amount > 0", name="ck_orders_positive_total_amount"),
         CheckConstraint("status = 'CONFIRMED'", name="ck_orders_confirmed_status"),
     )
 
     order_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     store_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    menu_id: Mapped[str] = mapped_column(String(100), nullable=False)
-    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
-    unit_price: Mapped[int] = mapped_column(Integer, nullable=False)
-    total_price: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_amount: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
     status: Mapped[str] = mapped_column(String(30), nullable=False)
+
+
+class OrderItemRecord(Base):
+    __tablename__ = "order_items"
+    __table_args__ = (
+        UniqueConstraint("order_id", "menu_id", name="uq_order_items_order_menu"),
+        CheckConstraint("quantity > 0", name="ck_order_items_positive_quantity"),
+        CheckConstraint("unit_price > 0", name="ck_order_items_positive_unit_price"),
+    )
+
+    order_item_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.order_id"), nullable=False)
+    menu_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit_price: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class PurchaseOrderRecord(Base):
@@ -189,6 +202,7 @@ class PurchaseOrderRecord(Base):
     received_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
 class IdempotencyRequestRecord(Base):

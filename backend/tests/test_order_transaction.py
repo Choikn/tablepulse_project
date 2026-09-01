@@ -24,7 +24,7 @@ def test_successful_order_commits_inventory_and_emits_contract_events(
     with TestClient(app) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 2},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 2}]},
         )
         inventory = client.get("/stores/STORE-001/inventory").json()["items"]
 
@@ -32,10 +32,8 @@ def test_successful_order_commits_inventory_and_emits_contract_events(
     assert response.json() == {
         "order_id": "ID-001",
         "store_id": "STORE-001",
-        "menu_id": "MENU-001",
-        "quantity": 2,
-        "unit_price": 9300,
-        "total_price": 18600,
+        "items": [{"menu_id": "MENU-001", "quantity": 2, "unit_price": 9300}],
+        "total_amount": 18600,
         "created_at": "2026-08-27T09:00:00+09:00",
         "status": "CONFIRMED",
     }
@@ -74,12 +72,12 @@ def test_file_mode_intentionally_keeps_pre_d7d_header_behavior(
     with TestClient(app) as client:
         first = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
             headers=headers,
         )
         second = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
             headers=headers,
         )
 
@@ -98,14 +96,13 @@ def test_insufficient_inventory_has_no_partial_mutation_or_events(
     with TestClient(app) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
 
     assert response.status_code == 409
     assert response.json() == {
         "code": "INSUFFICIENT_INVENTORY",
-        "message": "MENU-001 cannot be fulfilled with current inventory",
-        "menu_id": "MENU-001",
+        "message": "order cannot be fulfilled with current inventory",
     }
     assert settings.runtime_state_path.read_bytes() == before
     assert app.state.runtime.store.load().orders == ()
@@ -123,7 +120,7 @@ def test_reorder_creates_one_pending_purchase_order_after_consumption(
     with TestClient(app) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
         purchase_orders = client.get("/stores/STORE-001/purchase-orders").json()
 
@@ -164,7 +161,7 @@ def test_existing_ordered_po_blocks_duplicate_auto_reorder(
     with TestClient(app) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
         purchase_orders = client.get("/stores/STORE-001/purchase-orders").json()
 
@@ -189,7 +186,7 @@ def test_file_publisher_writes_contract_jsonl_after_success(
     with TestClient(app) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
 
     assert response.status_code == 201
@@ -212,7 +209,7 @@ def test_publisher_failure_keeps_committed_state_and_returns_500(
     with TestClient(app) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
 
     assert response.status_code == 500

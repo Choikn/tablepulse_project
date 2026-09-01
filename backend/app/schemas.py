@@ -57,18 +57,24 @@ class PurchaseOrdersResponse(BaseModel):
     purchase_orders: list[PurchaseOrderResponse]
 
 
-class CreateOrderRequest(BaseModel):
+class CreateOrderItemRequest(BaseModel):
     menu_id: str
     quantity: int = Field(gt=0)
+
+
+class CreateOrderRequest(BaseModel):
+    items: list[CreateOrderItemRequest] = Field(min_length=1)
+
+
+class OrderItemResponse(CreateOrderItemRequest):
+    unit_price: int
 
 
 class OrderResponse(BaseModel):
     order_id: str
     store_id: str
-    menu_id: str
-    quantity: int
-    unit_price: int
-    total_price: int
+    items: list[OrderItemResponse]
+    total_amount: int
     created_at: datetime
     status: OrderStatus
 

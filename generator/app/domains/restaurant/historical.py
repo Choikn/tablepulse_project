@@ -1,14 +1,13 @@
 """Streaming historical generation for the restaurant domain.
 
 The traffic rate supplied to this module is the expected number of orders per
-simulation interval (one minute by default).  Events are yielded immediately,
+minute. Events are yielded immediately,
 so callers can serialize and write a long period without retaining it in
 memory.
 """
 
 from __future__ import annotations
 
-import math
 import random
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime, timedelta
@@ -27,6 +26,7 @@ from app.domains.restaurant.models import RestaurantMasterData, Store
 from app.domains.restaurant.procurement import ProcurementProcessor
 from app.domains.restaurant.sales import SalesInventoryProcessor
 from app.domains.restaurant.snapshot import HistoricalOperationalSnapshot
+from app.traffic.arrivals import poisson_sample
 from app.traffic.controller import TrafficController
 
 
@@ -149,8 +149,11 @@ class RestaurantHistoricalGenerator:
         for store_id in sorted(self._traffic_by_store):
             if active_store_ids is not None and store_id not in active_store_ids:
                 continue
-            order_count = _poisson_sample(
-                self._traffic_by_store[store_id].rate_at(now), self._rng
+            order_count = poisson_sample(
+                self._traffic_by_store[store_id].rate_at(now)
+                * self._interval.total_seconds()
+                / 60,
+                self._rng,
             )
             for _ in range(order_count):
                 order_event = self._order_generator.generate(store_id, now)
@@ -170,22 +173,3 @@ class RestaurantHistoricalGenerator:
             yield from self._procurement_processor.evaluate_reorders(
                 now, self._run_id, active_store_ids
             )
-
-
-def _poisson_sample(expected_count: float, rng: random.Random) -> int:
-    """Sample a Poisson arrival count without adding a numerical dependency."""
-    if expected_count < 0:
-        msg = "expected_count must be non-negative"
-        raise ValueError(msg)
-    if expected_count == 0:
-        return 0
-
-    # Knuth's algorithm is clear and appropriate for the modest per-minute
-    # restaurant rates used by this initial historical implementation.
-    threshold = math.exp(-expected_count)
-    product = 1.0
-    count = 0
-    while product > threshold:
-        count += 1
-        product *= rng.random()
-    return count - 1

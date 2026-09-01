@@ -2,6 +2,8 @@ import random
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from app.core.clock import HistoricalClock
 from app.domains.restaurant.generator import RestaurantOrderGenerator
 from app.domains.restaurant.historical import RestaurantHistoricalGenerator
@@ -126,3 +128,39 @@ def test_historical_generation_is_reproducible_for_same_seed_and_period() -> Non
     )
 
     assert first == second
+
+
+def test_historical_arrivals_scale_rate_by_simulation_bucket_duration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected_counts: list[float] = []
+    monkeypatch.setattr(
+        "app.domains.restaurant.historical.poisson_sample",
+        lambda expected_count, rng: expected_counts.append(expected_count) or 0,
+    )
+
+    class NoProcurement:
+        def receive_due(self, when: datetime) -> tuple[object, ...]:
+            return ()
+
+        def evaluate_reorders(self, when: datetime, run_id: str) -> tuple[object, ...]:
+            return ()
+
+    start_at = datetime(2026, 1, 5, 12, tzinfo=SEOUL)
+    generator = RestaurantHistoricalGenerator(
+        HistoricalClock(start_at, start_at),
+        {
+            "STORE-001": TrafficController(
+                AlwaysOpenSchedule(), ConstantTrafficProfile(2.0)
+            )
+        },
+        object(),
+        object(),
+        NoProcurement(),
+        random.Random(42),
+        "simulation-001",
+        interval=timedelta(seconds=30),
+    )
+
+    assert list(generator.generate()) == []
+    assert expected_counts == [1.0]

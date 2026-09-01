@@ -34,7 +34,6 @@ pip-wheel-metadata/
 .DS_Store
 Thumbs.db
 .idea/
-.vscode/
 
 # File-backed Backend development state (not Master Seed or Snapshot inputs)
 backend/data/runtime/

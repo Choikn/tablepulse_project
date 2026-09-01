@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from datetime import date
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +20,7 @@ from app.domains.restaurant.models import (
     StoreSize,
     Supplier,
 )
+from app.domains.restaurant.record_values import decimal_value, required_string
 
 DEFAULT_SEED_DIR = Path(__file__).resolve().parents[3] / "seeds" / "restaurant"
 
@@ -65,9 +65,9 @@ def load_restaurant_master_data(
 
 def _area_from_record(record: dict[str, Any]) -> Area:
     return Area(
-        area_id=_required_string(record, "area_id"),
-        region=_required_string(record, "region"),
-        district=_required_string(record, "district"),
+        area_id=required_string(record, "area_id"),
+        region=required_string(record, "region"),
+        district=required_string(record, "district"),
         commercial_type=_commercial_type(record),
         weekday_demand_index=_positive_float(record, "weekday_demand_index"),
         weekend_demand_index=_positive_float(record, "weekend_demand_index"),
@@ -78,9 +78,9 @@ def _area_from_record(record: dict[str, Any]) -> Area:
 
 def _store_from_record(record: dict[str, Any]) -> Store:
     return Store(
-        store_id=_required_string(record, "store_id"),
-        name=_required_string(record, "name"),
-        area_id=_required_string(record, "area_id"),
+        store_id=required_string(record, "store_id"),
+        name=required_string(record, "name"),
+        area_id=required_string(record, "area_id"),
         store_size=_store_size(record),
         seat_count=_positive_int(record, "seat_count"),
         opened_at=_date_value(record, "opened_at"),
@@ -111,32 +111,24 @@ def _load_records(directory: Path, name: str) -> list[dict[str, Any]]:
 
 def _ingredient_from_record(record: dict[str, Any]) -> Ingredient:
     return Ingredient(
-        ingredient_id=_required_string(record, "ingredient_id"),
-        name=_required_string(record, "name"),
+        ingredient_id=required_string(record, "ingredient_id"),
+        name=required_string(record, "name"),
         unit=_ingredient_unit(record),
-        supplier_id=_required_string(record, "supplier_id"),
+        supplier_id=required_string(record, "supplier_id"),
     )
 
 
 def _recipe_line_from_record(record: dict[str, Any]) -> RecipeLine:
     return RecipeLine(
-        menu_id=_required_string(record, "menu_id"),
-        ingredient_id=_required_string(record, "ingredient_id"),
-        quantity=_positive_decimal(record, "quantity"),
+        menu_id=required_string(record, "menu_id"),
+        ingredient_id=required_string(record, "ingredient_id"),
+        quantity=decimal_value(record, "quantity"),
     )
-
-
-def _required_string(record: dict[str, Any], field_name: str) -> str:
-    value = record.get(field_name)
-    if not isinstance(value, str) or not value:
-        msg = f"'{field_name}' must be a non-empty string"
-        raise ValueError(msg)
-    return value
 
 
 def _ingredient_unit(record: dict[str, Any]) -> IngredientUnit:
     try:
-        return IngredientUnit(_required_string(record, "unit"))
+        return IngredientUnit(required_string(record, "unit"))
     except ValueError as error:
         msg = "ingredient unit must be one of: g, ml, each"
         raise ValueError(msg) from error
@@ -144,7 +136,7 @@ def _ingredient_unit(record: dict[str, Any]) -> IngredientUnit:
 
 def _commercial_type(record: dict[str, Any]) -> CommercialType:
     try:
-        return CommercialType(_required_string(record, "commercial_type"))
+        return CommercialType(required_string(record, "commercial_type"))
     except ValueError as error:
         msg = "commercial_type is not supported"
         raise ValueError(msg) from error
@@ -152,7 +144,7 @@ def _commercial_type(record: dict[str, Any]) -> CommercialType:
 
 def _store_size(record: dict[str, Any]) -> StoreSize:
     try:
-        return StoreSize(_required_string(record, "store_size"))
+        return StoreSize(required_string(record, "store_size"))
     except ValueError as error:
         msg = "store_size must be one of: small, medium, large"
         raise ValueError(msg) from error
@@ -175,7 +167,7 @@ def _positive_int(record: dict[str, Any], field_name: str) -> int:
 
 
 def _date_value(record: dict[str, Any], field_name: str) -> date:
-    value = _required_string(record, field_name)
+    value = required_string(record, field_name)
     try:
         return date.fromisoformat(value)
     except ValueError as error:
@@ -189,13 +181,3 @@ def _bool_value(record: dict[str, Any], field_name: str) -> bool:
         msg = f"'{field_name}' must be a boolean"
         raise ValueError(msg)
     return value
-
-
-def _positive_decimal(record: dict[str, Any], field_name: str) -> Decimal:
-    value = record.get(field_name)
-    try:
-        quantity = Decimal(str(value))
-    except (InvalidOperation, ValueError) as error:
-        msg = f"'{field_name}' must be a decimal number"
-        raise ValueError(msg) from error
-    return quantity

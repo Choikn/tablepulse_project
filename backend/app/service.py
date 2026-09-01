@@ -15,6 +15,7 @@ from backend.app.state import (
     PurchaseOrderStatus,
     RuntimeInventory,
     RuntimeOrder,
+    RuntimeOrderItem,
     RuntimePurchaseOrder,
     RuntimeState,
     StoreInitializationStatus,
@@ -61,13 +62,18 @@ class PurchaseOrderView:
 
 
 @dataclass(frozen=True, slots=True)
-class OrderView:
-    order_id: str
-    store_id: str
+class OrderItemView:
     menu_id: str
     quantity: int
     unit_price: int
-    total_price: int
+
+
+@dataclass(frozen=True, slots=True)
+class OrderView:
+    order_id: str
+    store_id: str
+    items: tuple[OrderItemView, ...]
+    total_amount: int
     created_at: datetime
     status: OrderStatus
 
@@ -180,19 +186,29 @@ class OperationalStateService:
             )
         )
 
-    def create_order(self, store_id: str, menu_id: str, quantity: int) -> OrderView:
+    def create_order(
+        self, store_id: str, items: tuple[tuple[str, int], ...]
+    ) -> OrderView:
         """Commit one fully validated order, then publish its resulting events."""
+        if not items or len({menu_id for menu_id, _ in items}) != len(items):
+            raise OperationalApiError(
+                422,
+                "INVALID_ORDER_ITEMS",
+                "order items must be non-empty and have distinct menus",
+            )
         self._validate_store(store_id)
-        store_menu = self._active_store_menu(store_id, menu_id)
+        store_menus = tuple(
+            self._active_store_menu(store_id, menu_id) for menu_id, _ in items
+        )
         transaction_time = self._now()
         committed = self._runtime_store.update(
             lambda state: self._create_order_in_state(
-                state, store_id, store_menu, quantity, transaction_time
+                state, store_id, store_menus, items, transaction_time
             )
         )
         if not isinstance(committed, _CommittedOrder):
             raise RuntimeError("runtime store returned an invalid order transaction")
-        self._publish_after_commit(committed.events, menu_id)
+        self._publish_after_commit(committed.events)
         return committed.order
 
     def receive_purchase_order(
@@ -215,12 +231,12 @@ class OperationalStateService:
         self,
         state: RuntimeState,
         store_id: str,
-        store_menu: StoreMenu,
-        quantity: int,
+        store_menus: tuple[StoreMenu, ...],
+        items: tuple[tuple[str, int], ...],
         transaction_time: datetime,
     ) -> tuple[RuntimeState, _CommittedOrder]:
         self._assert_initialized(state, store_id)
-        requirements = self._requirements_for(store_id, store_menu.menu_id, quantity)
+        requirements = self._requirements_for_items(store_id, store_menus, items)
         balances = self._balances_for(state, store_id)
         if any(
             balances.get(ingredient_id, Decimal("0")) < required_quantity
@@ -229,17 +245,20 @@ class OperationalStateService:
             raise OperationalApiError(
                 409,
                 "INSUFFICIENT_INVENTORY",
-                f"{store_menu.menu_id} cannot be fulfilled with current inventory",
-                store_menu.menu_id,
+                "order cannot be fulfilled with current inventory",
             )
 
         order = RuntimeOrder(
             self._id_factory(),
             store_id,
-            store_menu.menu_id,
-            quantity,
-            store_menu.unit_price,
-            store_menu.unit_price * quantity,
+            tuple(
+                RuntimeOrderItem(menu.menu_id, quantity, menu.unit_price)
+                for menu, (_, quantity) in zip(store_menus, items, strict=True)
+            ),
+            sum(
+                menu.unit_price * quantity
+                for menu, (_, quantity) in zip(store_menus, items, strict=True)
+            ),
             transaction_time,
             OrderStatus.CONFIRMED,
         )
@@ -269,10 +288,11 @@ class OperationalStateService:
                 OrderView(
                     order.order_id,
                     order.store_id,
-                    order.menu_id,
-                    order.quantity,
-                    order.unit_price,
-                    order.total_price,
+                    tuple(
+                        OrderItemView(item.menu_id, item.quantity, item.unit_price)
+                        for item in order.items
+                    ),
+                    order.total_amount,
                     order.created_at,
                     order.status,
                 ),
@@ -313,6 +333,7 @@ class OperationalStateService:
                 item.ingredient_id,
                 remaining_quantity,
                 item.unit,
+                item.version + 1,
             )
             if item is inventory_item
             else item
@@ -330,6 +351,7 @@ class OperationalStateService:
             purchase_order.run_id,
             PurchaseOrderStatus.RECEIVED,
             transaction_time,
+            purchase_order.version + 1,
         )
         updated_purchase_orders = tuple(
             received_purchase_order
@@ -358,7 +380,10 @@ class OperationalStateService:
             remaining_quantity,
         )
         event = self._inventory_received_event(
-            purchase_order, transaction_time, remaining_quantity
+            purchase_order,
+            transaction_time,
+            remaining_quantity,
+            inventory_item.version + 1,
         )
         return updated_state, _CommittedReceipt(receipt, (event,))
 
@@ -375,6 +400,7 @@ class OperationalStateService:
                 item.ingredient_id,
                 item.quantity - required_by_ingredient[item.ingredient_id],
                 item.unit,
+                item.version + 1,
             )
             if item.store_id == order.store_id
             and item.ingredient_id in required_by_ingredient
@@ -397,11 +423,16 @@ class OperationalStateService:
                 {
                     "store_id": order.store_id,
                     "order_id": order.order_id,
-                    "menu_id": order.menu_id,
                     "ingredient_id": ingredient_id,
                     "consumed_quantity": consumed_quantity,
                     "unit": self._ingredients[ingredient_id].unit,
                     "remaining_quantity": remaining[ingredient_id],
+                    "inventory_sequence": next(
+                        item.version
+                        for item in updated_inventory
+                        if item.store_id == order.store_id
+                        and item.ingredient_id == ingredient_id
+                    ),
                 },
             )
             for ingredient_id, consumed_quantity in requirements
@@ -534,15 +565,20 @@ class OperationalStateService:
             )
         )
 
-    def _requirements_for(
-        self, store_id: str, menu_id: str, quantity: int
+    def _requirements_for_items(
+        self,
+        store_id: str,
+        store_menus: tuple[StoreMenu, ...],
+        items: tuple[tuple[str, int], ...],
     ) -> tuple[tuple[str, Decimal], ...]:
-        return tuple(
-            (ingredient_id, recipe_quantity * quantity)
-            for ingredient_id, recipe_quantity in sorted(
-                self._recipes_by_menu[menu_id], key=lambda item: item[0]
-            )
-        )
+        requirements: dict[str, Decimal] = {}
+        for menu, (_, quantity) in zip(store_menus, items, strict=True):
+            for ingredient_id, recipe_quantity in self._recipes_by_menu[menu.menu_id]:
+                requirements[ingredient_id] = (
+                    requirements.get(ingredient_id, Decimal("0"))
+                    + recipe_quantity * quantity
+                )
+        return tuple(sorted(requirements.items()))
 
     def _is_available(
         self, menu_id: str, balances: dict[str, Decimal], quantity: int
@@ -581,10 +617,15 @@ class OperationalStateService:
             {
                 "order_id": order.order_id,
                 "store_id": order.store_id,
-                "menu_id": order.menu_id,
-                "quantity": order.quantity,
-                "unit_price": order.unit_price,
-                "total_price": order.total_price,
+                "items": [
+                    {
+                        "menu_id": item.menu_id,
+                        "quantity": item.quantity,
+                        "unit_price": item.unit_price,
+                    }
+                    for item in order.items
+                ],
+                "total_amount": order.total_amount,
             },
         )
 
@@ -606,6 +647,7 @@ class OperationalStateService:
                 "ordered_quantity": purchase_order.ordered_quantity,
                 "unit": purchase_order.unit,
                 "expected_at": purchase_order.expected_at,
+                "purchase_order_sequence": purchase_order.version,
             },
         )
 
@@ -614,6 +656,7 @@ class OperationalStateService:
         purchase_order: RuntimePurchaseOrder,
         occurred_at: datetime,
         remaining_quantity: Decimal,
+        inventory_sequence: int,
     ) -> EventEnvelope:
         return EventEnvelope(
             "1.0",
@@ -630,6 +673,8 @@ class OperationalStateService:
                 "received_quantity": purchase_order.ordered_quantity,
                 "unit": purchase_order.unit,
                 "remaining_quantity": remaining_quantity,
+                "inventory_sequence": inventory_sequence,
+                "purchase_order_sequence": purchase_order.version + 1,
             },
         )
 

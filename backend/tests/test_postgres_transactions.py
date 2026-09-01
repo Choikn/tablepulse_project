@@ -14,6 +14,7 @@ from backend.app.db_models import (
     IdempotencyRequestRecord,
     InventoryMovementRecord,
     InventoryRecord,
+    OrderItemRecord,
     OrderRecord,
     OutboxEventRecord,
     PurchaseOrderRecord,
@@ -23,7 +24,11 @@ from backend.app.main import BackendSettings, PersistenceBackend, create_app
 from backend.app.master_data import load_master_data
 from backend.app.postgres_bootstrap import bootstrap_postgres_from_snapshot
 from backend.app.service import OperationalApiError
-from backend.app.snapshot import HistoricalSnapshot, load_historical_snapshot
+from backend.app.snapshot import (
+    HistoricalSnapshot,
+    SnapshotInventory,
+    load_historical_snapshot,
+)
 from backend.app.state import PurchaseOrderStatus
 from fastapi.testclient import TestClient
 from restaurant_contract.event import EventEnvelope
@@ -58,17 +63,15 @@ def test_postgres_order_commits_inventory_movements_and_reorder(
     with TestClient(app) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
 
     assert response.status_code == 201
     assert response.json() == {
         "order_id": "ORDER-001",
         "store_id": "STORE-001",
-        "menu_id": "MENU-001",
-        "quantity": 1,
-        "unit_price": 9300,
-        "total_price": 9300,
+        "items": [{"menu_id": "MENU-001", "quantity": 1, "unit_price": 9300}],
+        "total_amount": 9300,
         "created_at": "2026-08-27T09:00:00+09:00",
         "status": "CONFIRMED",
     }
@@ -104,6 +107,74 @@ def test_postgres_order_commits_inventory_movements_and_reorder(
     _assert_reconciled(postgres_session_factory)
 
 
+def test_postgres_multi_item_order_aggregates_shared_ingredients(
+    postgres_session_factory, settings, fixed_now
+) -> None:
+    base_snapshot = _snapshot_for_order(settings, ing_001_quantity=Decimal("20000"))
+    snapshot = replace(
+        base_snapshot,
+        inventory=(
+            *base_snapshot.inventory,
+            SnapshotInventory("STORE-001", "ING-006", Decimal("5000"), "g", 0),
+        ),
+    )
+    app = _bootstrap_app(
+        postgres_session_factory,
+        settings,
+        fixed_now,
+        snapshot,
+        _id_factory("ORDER-BASKET"),
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/stores/STORE-001/orders",
+            json={
+                "items": [
+                    {"menu_id": "MENU-001", "quantity": 2},
+                    {"menu_id": "MENU-003", "quantity": 1},
+                ]
+            },
+        )
+
+    assert response.status_code == 201
+    assert response.json()["total_amount"] == 28900
+    with postgres_session_factory() as session:
+        items = session.scalars(
+            select(OrderItemRecord)
+            .where(OrderItemRecord.order_id == "ORDER-BASKET")
+            .order_by(OrderItemRecord.menu_id)
+        ).all()
+        movements = session.scalars(
+            select(InventoryMovementRecord)
+            .where(InventoryMovementRecord.reference_id == "ORDER-BASKET")
+            .order_by(InventoryMovementRecord.ingredient_id)
+        ).all()
+        outbox = session.scalars(
+            select(OutboxEventRecord).where(
+                OutboxEventRecord.event_type == "inventory_consumed"
+            )
+        ).all()
+
+    assert [(item.menu_id, item.quantity, item.unit_price) for item in items] == [
+        ("MENU-001", 2, 9300),
+        ("MENU-003", 1, 10300),
+    ]
+    assert [(item.ingredient_id, item.quantity_delta) for item in movements] == [
+        ("ING-001", Decimal("-300")),
+        ("ING-002", Decimal("-380")),
+        ("ING-003", Decimal("-100")),
+        ("ING-004", Decimal("-35")),
+        ("ING-006", Decimal("-80")),
+    ]
+    assert {
+        record.payload["data"]["ingredient_id"]: record.payload["data"][
+            "consumed_quantity"
+        ]
+        for record in outbox
+    }["ING-002"] == "380"
+
+
 def test_postgres_order_queues_contract_valid_pending_outbox_events(
     postgres_session_factory, settings, fixed_now
 ) -> None:
@@ -119,7 +190,7 @@ def test_postgres_order_queues_contract_valid_pending_outbox_events(
     with TestClient(app) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
 
     assert response.status_code == 201
@@ -144,6 +215,12 @@ def test_postgres_order_queues_contract_valid_pending_outbox_events(
         "ORDER",
         "ORDER-OUTBOX",
     )
+    assert order_event.payload["data"] == {
+        "order_id": "ORDER-OUTBOX",
+        "store_id": "STORE-001",
+        "items": [{"menu_id": "MENU-001", "quantity": 1, "unit_price": 9300}],
+        "total_amount": 9300,
+    }
     consumed = sorted(
         (
             record.payload["data"]["ingredient_id"],
@@ -158,6 +235,11 @@ def test_postgres_order_queues_contract_valid_pending_outbox_events(
         ("ING-003", "50"),
         ("ING-004", "10"),
     ]
+    assert {
+        record.payload["data"]["inventory_sequence"]
+        for record in records
+        if record.event_type == "inventory_consumed"
+    } == {1}
     purchase_event = next(
         record for record in records if record.event_type == "purchase_order_created"
     )
@@ -165,6 +247,7 @@ def test_postgres_order_queues_contract_valid_pending_outbox_events(
         "PURCHASE_ORDER",
         "PO-OUTBOX",
     )
+    assert purchase_event.payload["data"]["purchase_order_sequence"] == 1
     _assert_reconciled(postgres_session_factory)
 
 
@@ -185,7 +268,7 @@ def test_postgres_order_insufficient_or_missing_inventory_rolls_back(
     with TestClient(app) as client:
         insufficient = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 11},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 11}]},
         )
     assert (insufficient.status_code, insufficient.json()["code"]) == (
         409,
@@ -202,7 +285,7 @@ def test_postgres_order_insufficient_or_missing_inventory_rolls_back(
     with TestClient(app) as client:
         missing = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
     assert (missing.status_code, missing.json()["code"]) == (
         409,
@@ -243,7 +326,7 @@ def test_postgres_order_rolls_back_mid_transaction(
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
     assert response.status_code == 500
     assert _state_counts_and_balances(postgres_session_factory) == before
@@ -265,7 +348,7 @@ def test_postgres_outbox_failure_rolls_back_all_order_state(
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
             headers={"Idempotency-Key": "rollback-outbox-key"},
         )
     assert response.status_code == 500
@@ -284,7 +367,7 @@ def test_postgres_concurrent_orders_lock_inventory_and_create_one_pending_po(
     def create() -> object:
         barrier.wait()
         try:
-            return service.create_order("STORE-001", "MENU-001", 1)
+            return service.create_order("STORE-001", (("MENU-001", 1),))
         except OperationalApiError as error:
             return error
 
@@ -330,7 +413,7 @@ def test_postgres_concurrent_orders_cannot_oversell(
     def create() -> object:
         barrier.wait()
         try:
-            return service.create_order("STORE-001", "MENU-001", 1)
+            return service.create_order("STORE-001", (("MENU-001", 1),))
         except OperationalApiError as error:
             return error
 
@@ -367,12 +450,12 @@ def test_postgres_order_idempotency_replays_completed_order_once(
     with TestClient(app) as client:
         first = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
             headers=headers,
         )
         replay = client.post(
             "/stores/STORE-001/orders",
-            json={"quantity": 1, "menu_id": "MENU-001"},
+            json={"items": [{"quantity": 1, "menu_id": "MENU-001"}]},
             headers=headers,
         )
 
@@ -396,9 +479,7 @@ def test_postgres_order_idempotency_replays_completed_order_once(
     assert balance is not None
     assert balance.quantity == Decimal("12195.5")
     with postgres_session_factory() as session:
-        assert (
-            session.scalar(select(func.count()).select_from(OutboxEventRecord)) == 5
-        )
+        assert session.scalar(select(func.count()).select_from(OutboxEventRecord)) == 5
     _assert_reconciled(postgres_session_factory)
 
 
@@ -411,12 +492,12 @@ def test_postgres_order_idempotency_rejects_different_payload(
     with TestClient(app) as client:
         first = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
             headers=headers,
         )
         conflict = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 2},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 2}]},
             headers=headers,
         )
 
@@ -436,14 +517,10 @@ def test_postgres_order_idempotency_rejects_different_payload(
             == 4
         )
         assert (
-            session.scalar(
-                select(func.count()).select_from(IdempotencyRequestRecord)
-            )
+            session.scalar(select(func.count()).select_from(IdempotencyRequestRecord))
             == 1
         )
-        assert (
-            session.scalar(select(func.count()).select_from(OutboxEventRecord)) == 5
-        )
+        assert session.scalar(select(func.count()).select_from(OutboxEventRecord)) == 5
     _assert_reconciled(postgres_session_factory)
 
 
@@ -456,12 +533,12 @@ def test_postgres_order_idempotency_failure_does_not_reserve_key(
     with TestClient(app) as client:
         rejected = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 11},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 11}]},
             headers=headers,
         )
         accepted = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
             headers=headers,
         )
 
@@ -473,9 +550,7 @@ def test_postgres_order_idempotency_failure_does_not_reserve_key(
     with postgres_session_factory() as session:
         assert session.scalar(select(func.count()).select_from(OrderRecord)) == 1
         assert (
-            session.scalar(
-                select(func.count()).select_from(IdempotencyRequestRecord)
-            )
+            session.scalar(select(func.count()).select_from(IdempotencyRequestRecord))
             == 1
         )
 
@@ -492,8 +567,7 @@ def test_postgres_order_idempotency_same_key_is_concurrent_safe(
         try:
             return service.create_order(
                 "STORE-001",
-                "MENU-001",
-                1,
+                (("MENU-001", 1),),
                 idempotency_key="concurrent-order-key",
             )
         except OperationalApiError as error:
@@ -518,9 +592,7 @@ def test_postgres_order_idempotency_same_key_is_concurrent_safe(
             == 4
         )
         assert (
-            session.scalar(
-                select(func.count()).select_from(IdempotencyRequestRecord)
-            )
+            session.scalar(select(func.count()).select_from(IdempotencyRequestRecord))
             == 1
         )
     _assert_reconciled(postgres_session_factory)
@@ -538,8 +610,7 @@ def test_postgres_order_idempotency_concurrent_payload_conflict(
         try:
             return service.create_order(
                 "STORE-001",
-                "MENU-001",
-                quantity,
+                (("MENU-001", quantity),),
                 idempotency_key="concurrent-conflict-key",
             )
         except OperationalApiError as error:
@@ -561,9 +632,7 @@ def test_postgres_order_idempotency_concurrent_payload_conflict(
     with postgres_session_factory() as session:
         assert session.scalar(select(func.count()).select_from(OrderRecord)) == 1
         assert (
-            session.scalar(
-                select(func.count()).select_from(IdempotencyRequestRecord)
-            )
+            session.scalar(select(func.count()).select_from(IdempotencyRequestRecord))
             == 1
         )
     _assert_reconciled(postgres_session_factory)
@@ -576,12 +645,12 @@ def test_postgres_order_idempotency_key_header_is_bounded(
     with TestClient(app) as client:
         empty = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
             headers={"Idempotency-Key": ""},
         )
         too_long = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
             headers={"Idempotency-Key": "x" * 129},
         )
     assert empty.status_code == too_long.status_code == 422
@@ -615,6 +684,7 @@ def test_postgres_receipt_is_early_atomic_and_reconciled(
             )
         )
         purchase_order = session.get(PurchaseOrderRecord, "PO-001")
+        inventory = session.get(InventoryRecord, ("STORE-001", "ING-001"))
         outbox = session.scalar(select(OutboxEventRecord))
     assert movement is not None
     assert movement.reference_type == "PURCHASE_ORDER"
@@ -624,11 +694,16 @@ def test_postgres_receipt_is_early_atomic_and_reconciled(
     assert purchase_order is not None
     assert purchase_order.status == PurchaseOrderStatus.RECEIVED.value
     assert purchase_order.received_at == fixed_now
+    assert purchase_order.version == 2
+    assert inventory is not None
+    assert inventory.version == 1
     assert outbox is not None
     assert outbox.event_type == "inventory_received"
     assert outbox.aggregate_type == "PURCHASE_ORDER"
     assert outbox.aggregate_id == "PO-001"
     assert outbox.payload["data"]["received_quantity"] == "5000"
+    assert outbox.payload["data"]["inventory_sequence"] == 1
+    assert outbox.payload["data"]["purchase_order_sequence"] == 2
     assert outbox.payload["occurred_at"] == fixed_now.isoformat()
     assert outbox.published_at is None
     assert outbox.attempt_count == 0
@@ -688,9 +763,7 @@ def test_postgres_concurrent_receipt_applies_once(
             )
             == 1
         )
-        assert (
-            session.scalar(select(func.count()).select_from(OutboxEventRecord)) == 1
-        )
+        assert session.scalar(select(func.count()).select_from(OutboxEventRecord)) == 1
     _assert_reconciled(postgres_session_factory)
 
 
@@ -714,12 +787,12 @@ def test_postgres_outbox_payload_matches_file_mode_contract(
     with TestClient(file_app) as client:
         file_response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
     with TestClient(postgres_app) as client:
         postgres_response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
 
     assert file_response.status_code == postgres_response.status_code == 201

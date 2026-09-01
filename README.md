@@ -212,11 +212,19 @@ Historical Simulator
         │ Realtime Events
         │
 Operational Backend
+        ▲
+        │ Menu 조회 / Order API
+        │
+Realtime Producer
 ```
 
 Historical Data는 과거의 판매 및 재고 패턴을 학습하고 분석하기 위해 사용합니다.
 
 Realtime Data는 현재 판매 속도와 재고 변화를 반영하기 위해 사용합니다.
+
+Realtime Producer는 현재 시각·요일·메뉴 선호도를 이용해 customer traffic을
+만들지만 operational state를 소유하지 않습니다. 판매 가능한 메뉴와 주문 처리는
+Backend API에 위임하고, Realtime Event는 Backend transaction/outbox에서 생성됩니다.
 
 두 데이터는 Data Platform에서 동일한 비즈니스 의미로 연결되어 이후 수요 및 품절 위험 분석에 활용됩니다.
 

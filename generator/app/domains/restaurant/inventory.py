@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from app.domains.restaurant.models import IngredientUnit, RestaurantMasterData
+from app.domains.restaurant.record_values import decimal_value, required_string
 
 DEFAULT_INITIAL_INVENTORY_PATH = (
     Path(__file__).resolve().parents[3]
@@ -51,6 +52,7 @@ class InventoryBalance:
     ingredient_id: str
     quantity: Decimal
     unit: IngredientUnit
+    version: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +74,7 @@ class InventoryConsumption:
     consumed_quantity: Decimal
     unit: IngredientUnit
     remaining_quantity: Decimal
+    inventory_sequence: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +84,7 @@ class InventoryReceipt:
     received_quantity: Decimal
     unit: IngredientUnit
     remaining_quantity: Decimal
+    inventory_sequence: int
 
 
 def load_initial_inventory(
@@ -235,6 +239,7 @@ class InventoryState:
                 ingredient_id=balance.ingredient_id,
                 quantity=remaining,
                 unit=balance.unit,
+                version=balance.version + 1,
             )
             key = InventoryKey(balance.store_id, balance.ingredient_id)
             self._balances[key] = updated
@@ -245,6 +250,7 @@ class InventoryState:
                     consumed_quantity=requirement.quantity,
                     unit=balance.unit,
                     remaining_quantity=remaining,
+                    inventory_sequence=updated.version,
                 )
             )
         return tuple(consumptions)
@@ -263,6 +269,7 @@ class InventoryState:
             ingredient_id=balance.ingredient_id,
             quantity=remaining,
             unit=balance.unit,
+            version=balance.version + 1,
         )
         self._balances[InventoryKey(store_id, ingredient_id)] = updated
         return InventoryReceipt(
@@ -271,6 +278,7 @@ class InventoryState:
             received_quantity=quantity,
             unit=balance.unit,
             remaining_quantity=remaining,
+            inventory_sequence=updated.version,
         )
 
 
@@ -290,23 +298,7 @@ def _required_inventory_keys(master_data: RestaurantMasterData) -> set[Inventory
 
 def _initial_item_from_record(record: dict[str, Any]) -> InitialInventoryItem:
     return InitialInventoryItem(
-        store_id=_required_string(record, "store_id"),
-        ingredient_id=_required_string(record, "ingredient_id"),
-        quantity=_decimal_quantity(record, "quantity"),
+        store_id=required_string(record, "store_id"),
+        ingredient_id=required_string(record, "ingredient_id"),
+        quantity=decimal_value(record, "quantity"),
     )
-
-
-def _required_string(record: dict[str, Any], field_name: str) -> str:
-    value = record.get(field_name)
-    if not isinstance(value, str) or not value:
-        msg = f"'{field_name}' must be a non-empty string"
-        raise ValueError(msg)
-    return value
-
-
-def _decimal_quantity(record: dict[str, Any], field_name: str) -> Decimal:
-    try:
-        return Decimal(str(record.get(field_name)))
-    except (InvalidOperation, ValueError) as error:
-        msg = f"'{field_name}' must be a decimal number"
-        raise ValueError(msg) from error

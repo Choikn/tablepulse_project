@@ -36,7 +36,7 @@ def main() -> None:
         base_url,
         "POST",
         "/stores/STORE-001/orders",
-        {"menu_id": "MENU-001", "quantity": 1},
+        {"items": [{"menu_id": "MENU-001", "quantity": 1}]},
     )
     _require(order["store_id"] == "STORE-001", "order Store scope mismatch")
     after_order = _inventory_by_ingredient(base_url)

@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
-RUNTIME_SCHEMA_VERSION = "1.0"
+RUNTIME_SCHEMA_VERSION = "1.1"
 
 
 class StoreInitializationStatus(StrEnum):
@@ -30,6 +30,7 @@ class RuntimeInventory:
     ingredient_id: str
     quantity: Decimal
     unit: str
+    version: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,18 +54,24 @@ class RuntimePurchaseOrder:
     run_id: str
     status: PurchaseOrderStatus
     received_at: datetime | None = None
+    version: int = 1
 
 
 @dataclass(frozen=True, slots=True)
 class RuntimeOrder:
     order_id: str
     store_id: str
+    items: tuple[RuntimeOrderItem, ...]
+    total_amount: int
+    created_at: datetime
+    status: OrderStatus
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeOrderItem:
     menu_id: str
     quantity: int
     unit_price: int
-    total_price: int
-    created_at: datetime
-    status: OrderStatus
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +107,7 @@ class RuntimeState:
                     "ingredient_id": item.ingredient_id,
                     "quantity": str(item.quantity),
                     "unit": item.unit,
+                    "version": item.version,
                 }
                 for item in self.inventory
             ],
@@ -127,6 +135,7 @@ class RuntimeState:
                     "received_at": (
                         item.received_at.isoformat() if item.received_at else None
                     ),
+                    "version": item.version,
                 }
                 for item in self.purchase_orders
             ],
@@ -134,10 +143,15 @@ class RuntimeState:
                 {
                     "order_id": item.order_id,
                     "store_id": item.store_id,
-                    "menu_id": item.menu_id,
-                    "quantity": item.quantity,
-                    "unit_price": item.unit_price,
-                    "total_price": item.total_price,
+                    "items": [
+                        {
+                            "menu_id": line.menu_id,
+                            "quantity": line.quantity,
+                            "unit_price": line.unit_price,
+                        }
+                        for line in item.items
+                    ],
+                    "total_amount": item.total_amount,
                     "created_at": item.created_at.isoformat(),
                     "status": item.status.value,
                 }

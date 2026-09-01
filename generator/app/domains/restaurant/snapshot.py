@@ -18,7 +18,7 @@ from app.domains.restaurant.procurement import (
     ReorderPolicy,
 )
 
-SNAPSHOT_SCHEMA_VERSION = "1.0"
+SNAPSHOT_SCHEMA_VERSION = "1.1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +77,7 @@ class HistoricalOperationalSnapshot:
                     "ingredient_id": item.ingredient_id,
                     "quantity": str(item.quantity),
                     "unit": item.unit.value,
+                    "version": item.version,
                 }
                 for item in self.inventory
             ],
@@ -91,6 +92,7 @@ class HistoricalOperationalSnapshot:
                     "ordered_at": item.ordered_at.isoformat(),
                     "expected_at": item.expected_at.isoformat(),
                     "run_id": item.run_id,
+                    "version": item.version,
                 }
                 for item in self.pending_purchase_orders
             ],
@@ -162,6 +164,7 @@ def _inventory_balance(record: dict[str, Any]) -> InventoryBalance:
         _string(record, "ingredient_id"),
         _decimal(record, "quantity"),
         _unit(record),
+        _non_negative_int(record, "version"),
     )
 
 
@@ -176,6 +179,7 @@ def _purchase_order(record: dict[str, Any]) -> PurchaseOrder:
         _datetime(record, "ordered_at"),
         _datetime(record, "expected_at"),
         _string(record, "run_id"),
+        _positive_int(record, "version"),
     )
 
 
@@ -202,6 +206,20 @@ def _decimal(record: dict[str, Any], name: str) -> Decimal:
     except ValueError as error:
         msg = f"snapshot '{name}' must be a decimal string"
         raise ValueError(msg) from error
+
+
+def _non_negative_int(record: dict[str, Any], name: str) -> int:
+    value = record.get(name)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"snapshot '{name}' must be a non-negative integer")
+    return value
+
+
+def _positive_int(record: dict[str, Any], name: str) -> int:
+    value = _non_negative_int(record, name)
+    if value == 0:
+        raise ValueError(f"snapshot '{name}' must be positive")
+    return value
 
 
 def _unit(record: dict[str, Any]) -> IngredientUnit:

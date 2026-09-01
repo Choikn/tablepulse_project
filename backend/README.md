@@ -97,11 +97,11 @@ SUM(inventory_movements.quantity_delta) = inventory.quantity
 
 ## PostgreSQL Order transaction
 
-`POST /stores/{store_id}/orders`는 `menu_id`와 양의 정수 `quantity`를 받습니다.
+`POST /stores/{store_id}/orders`는 하나 이상의 distinct `items[]`를 받습니다.
 
 ```text
-Store / Menu / BOM 검증
-→ 필요한 inventory row를 ingredient_id 오름차순으로 FOR UPDATE
+Store / 모든 Menu / BOM 검증
+→ 모든 OrderItem BOM을 ingredient별로 합산하고 필요한 inventory row를 ingredient_id 오름차순으로 FOR UPDATE
 → 전체 재고 검증
 → inventory 감소
 → Order INSERT
@@ -143,7 +143,7 @@ Store / PO scope 검증
 ## Idempotency-Key
 
 PostgreSQL mode의 Order API는 optional `Idempotency-Key` header를 지원합니다.
-key는 Store scope이며 request fingerprint는 `menu_id`, `quantity`의 canonical
+key는 Store scope이며 request fingerprint는 `items[]`의 canonical
 representation으로 생성합니다.
 
 - 같은 key와 같은 request: 기존 Order 결과를 replay
@@ -198,7 +198,7 @@ worker가 종료되면 동일 `event_id`가 다시 전달될 수 있습니다. d
 
 ```text
 Alembic migration
-→ Historical Snapshot v1 one-time import
+→ Historical Snapshot 1.1 one-time import
 → bootstrap marker 기록
 ```
 
@@ -264,7 +264,7 @@ uv run python scripts/run_outbox_worker.py --once
 | `PERSISTENCE_BACKEND` | 전체 | `file` 또는 `postgres` |
 | `DATABASE_URL` | PostgreSQL | postgres mode에서 필수인 연결 문자열 |
 | `MASTER_DATA_DIR` | 전체 | 읽기 전용 Master Seed directory |
-| `SNAPSHOT_PATH` | file / bootstrap | Historical Snapshot v1 input |
+| `SNAPSHOT_PATH` | file / bootstrap | Historical Snapshot 1.1 input |
 | `RUNTIME_STATE_PATH` | file | mutable `runtime_state.json` 경로 |
 | `BOOTSTRAP_MODE` | file | 현재 `if_empty`만 지원 |
 | `TIMEZONE` | 전체 | operational transaction timezone |

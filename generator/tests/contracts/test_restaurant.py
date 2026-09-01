@@ -21,11 +21,11 @@ def _event() -> EventEnvelope:
         {
             "store_id": "STORE-001",
             "order_id": "ORDER-001",
-            "menu_id": "MENU-001",
             "ingredient_id": "ING-001",
             "consumed_quantity": Decimal("1.5"),
             "unit": "g",
             "remaining_quantity": Decimal("12.50"),
+            "inventory_sequence": 1,
         },
     )
 
@@ -37,11 +37,11 @@ def test_restaurant_contract_normalizes_decimal_and_timestamp_wire_values() -> N
     assert document["data"] == {
         "store_id": "STORE-001",
         "order_id": "ORDER-001",
-        "menu_id": "MENU-001",
         "ingredient_id": "ING-001",
         "unit": "g",
         "consumed_quantity": "1.5",
         "remaining_quantity": "12.50",
+        "inventory_sequence": 1,
     }
 
 

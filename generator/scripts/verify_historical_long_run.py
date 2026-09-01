@@ -55,9 +55,13 @@ def main() -> None:
         counts[event.event_type] += 1
         if event.event_type == "order_created":
             season = event.occurred_at.month
-            menu_id = event.data["menu_id"]
-            if isinstance(menu_id, str):
-                menu_counts_by_season.setdefault(str(season), Counter())[menu_id] += 1
+            items = event.data["items"]
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict) and isinstance(item.get("menu_id"), str):
+                        menu_counts_by_season.setdefault(
+                            str(season), Counter()
+                        )[item["menu_id"]] += 1
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     print(

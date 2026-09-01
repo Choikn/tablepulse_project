@@ -44,7 +44,7 @@ def snapshot_path(tmp_path: Path) -> Path:
     path.write_text(
         json.dumps(
             {
-                "snapshot_schema_version": "1.0",
+                "snapshot_schema_version": "1.1",
                 "snapshot_at": "2026-08-27T00:00:00+09:00",
                 "run_id": "historical-run-001",
                 "inventory": [
@@ -52,25 +52,25 @@ def snapshot_path(tmp_path: Path) -> Path:
                         "store_id": "STORE-001",
                         "ingredient_id": "ING-001",
                         "quantity": "12345.5",
-                        "unit": "g",
+                        "unit": "g", "version": 0,
                     },
                     {
                         "store_id": "STORE-001",
                         "ingredient_id": "ING-002",
                         "quantity": "1000",
-                        "unit": "g",
+                        "unit": "g", "version": 0,
                     },
                     {
                         "store_id": "STORE-001",
                         "ingredient_id": "ING-003",
                         "quantity": "1000",
-                        "unit": "g",
+                        "unit": "g", "version": 0,
                     },
                     {
                         "store_id": "STORE-001",
                         "ingredient_id": "ING-004",
                         "quantity": "1000",
-                        "unit": "g",
+                        "unit": "g", "version": 0,
                     },
                 ],
                 "pending_purchase_orders": [
@@ -83,7 +83,7 @@ def snapshot_path(tmp_path: Path) -> Path:
                         "unit": "g",
                         "ordered_at": "2026-08-26T10:00:00+09:00",
                         "expected_at": "2026-08-29T10:00:00+09:00",
-                        "run_id": "historical-run-001",
+                        "run_id": "historical-run-001", "version": 1,
                     },
                     {
                         "purchase_order_id": "PO-OTHER-STORE",
@@ -94,7 +94,7 @@ def snapshot_path(tmp_path: Path) -> Path:
                         "unit": "g",
                         "ordered_at": "2026-08-25T10:00:00+09:00",
                         "expected_at": "2026-08-28T10:00:00+09:00",
-                        "run_id": "historical-run-001",
+                        "run_id": "historical-run-001", "version": 1,
                     },
                 ],
                 "inventory_policies": [

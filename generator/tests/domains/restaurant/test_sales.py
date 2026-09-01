@@ -29,10 +29,8 @@ def create_order(menu_id: str = "MENU-001", quantity: int = 2) -> EventEnvelope:
         data={
             "order_id": "order-001",
             "store_id": "STORE-001",
-            "menu_id": menu_id,
-            "quantity": quantity,
-            "unit_price": 9000,
-            "total_price": 9000 * quantity,
+            "items": [{"menu_id": menu_id, "quantity": quantity, "unit_price": 9000}],
+            "total_amount": 9000 * quantity,
         },
     )
 
@@ -60,11 +58,11 @@ def test_sales_processor_derives_one_consumption_event_per_recipe_ingredient() -
     assert kimchi.data == {
         "store_id": "STORE-001",
         "order_id": "order-001",
-        "menu_id": "MENU-001",
         "ingredient_id": "ING-001",
         "consumed_quantity": Decimal("300"),
         "unit": "g",
         "remaining_quantity": Decimal("49700"),
+        "inventory_sequence": 1,
     }
     assert inventory.balance_for("STORE-001", "ING-001").quantity == Decimal("49700")
 

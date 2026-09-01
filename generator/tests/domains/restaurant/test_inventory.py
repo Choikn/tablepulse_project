@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 
 import pytest
@@ -72,3 +73,20 @@ def test_initial_inventory_rejects_unknown_master_data_reference() -> None:
 
     with pytest.raises(ValueError, match="unknown ingredient"):
         InventoryState.from_initial_inventory(master_data, initial_items)
+
+
+def test_initial_inventory_loader_preserves_field_error_context(tmp_path) -> None:
+    path = tmp_path / "initial_inventory.json"
+    path.write_text(
+        json.dumps(
+            {
+                "initial_inventory": [
+                    {"store_id": None, "ingredient_id": "ING-001", "quantity": "1"}
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="'store_id' must be a non-empty string"):
+        load_initial_inventory(path)

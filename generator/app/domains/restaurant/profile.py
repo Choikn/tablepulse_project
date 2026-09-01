@@ -39,19 +39,6 @@ def season_at(simulation_time: datetime) -> Season:
     return Season.WINTER
 
 
-class SeasonalFactorProfile:
-    """Seasonal multiplier for total store traffic; missing seasons are neutral."""
-
-    def __init__(self, factors: Mapping[Season, float]) -> None:
-        if any(factor < 0 for factor in factors.values()):
-            msg = "seasonal factor must be non-negative"
-            raise ValueError(msg)
-        self._factors = dict(factors)
-
-    def factor_at(self, simulation_time: datetime) -> float:
-        return self._factors.get(season_at(simulation_time), 1.0)
-
-
 class MenuSeasonalWeightProfile:
     """Per-menu seasonal modifiers applied after a store's base menu weight."""
 
@@ -72,12 +59,6 @@ class MenuSeasonalWeightProfile:
 
 
 # Restaurant demand policy, separate from immutable master-data seed files.
-DEFAULT_STORE_SEASONAL_FACTORS: dict[Season, float] = {
-    Season.SPRING: 1.00,
-    Season.SUMMER: 0.95,
-    Season.AUTUMN: 1.02,
-    Season.WINTER: 1.05,
-}
 DEFAULT_MENU_SEASONAL_MODIFIERS: dict[str, dict[Season, float]] = {
     "MENU-001": {Season.WINTER: 1.30, Season.SUMMER: 0.75},
     "MENU-004": {Season.WINTER: 0.40, Season.SUMMER: 1.80},
@@ -94,11 +75,6 @@ DEFAULT_MENU_BASE_WEIGHTS: dict[str, float] = {
     "MENU-004": 0.10,
     "MENU-005": 0.05,
 }
-
-
-def create_default_store_seasonal_profile() -> SeasonalFactorProfile:
-    """Create the restaurant's baseline total-traffic seasonal policy."""
-    return SeasonalFactorProfile(DEFAULT_STORE_SEASONAL_FACTORS)
 
 
 def create_default_menu_seasonal_profile() -> MenuSeasonalWeightProfile:
@@ -126,7 +102,7 @@ class TrafficPeriod:
         return self.start <= value < self.end
 
 
-class HourFactorProfile:
+class TimeOfDayFactorProfile:
     """Returns a time-of-day factor using explicit time ranges."""
 
     def __init__(self, periods: tuple[TrafficPeriod, ...]) -> None:
@@ -164,28 +140,21 @@ class RestaurantTrafficProfile:
     def __init__(
         self,
         base_rate: float,
-        hour_factors: HourFactorProfile,
+        time_of_day_factors: TimeOfDayFactorProfile,
         weekday_factors: WeekdayFactorProfile,
-        seasonal_factors: SeasonalFactorProfile | None = None,
     ) -> None:
         if base_rate < 0:
             msg = "base_rate must be non-negative"
             raise ValueError(msg)
         self._base_rate = base_rate
-        self._hour_factors = hour_factors
+        self._time_of_day_factors = time_of_day_factors
         self._weekday_factors = weekday_factors
-        self._seasonal_factors = seasonal_factors
 
     def rate_at(self, simulation_time: datetime) -> float:
         return (
             self._base_rate
-            * self._hour_factors.factor_at(simulation_time)
+            * self._time_of_day_factors.factor_at(simulation_time)
             * self._weekday_factors.factor_at(simulation_time)
-            * (
-                self._seasonal_factors.factor_at(simulation_time)
-                if self._seasonal_factors is not None
-                else 1.0
-            )
         )
 
 
@@ -290,20 +259,23 @@ def create_default_traffic_profile(base_rate: float) -> RestaurantTrafficProfile
     """Create the baseline store-traffic policy for one restaurant store."""
     return RestaurantTrafficProfile(
         base_rate=base_rate,
-        hour_factors=HourFactorProfile(
+        time_of_day_factors=TimeOfDayFactorProfile(
             (
                 TrafficPeriod(time(11), time(11, 30), 0.7),
-                TrafficPeriod(time(11, 30), time(13, 30), 2.2),
+                TrafficPeriod(time(11, 30), time(12), 1.4),
+                TrafficPeriod(time(12), time(13), 2.3),
+                TrafficPeriod(time(13), time(13, 30), 1.7),
                 TrafficPeriod(time(13, 30), time(15), 1.0),
                 TrafficPeriod(time(17), time(18), 0.8),
-                TrafficPeriod(time(18), time(20), 2.0),
-                TrafficPeriod(time(20), time(21, 30), 1.2),
+                TrafficPeriod(time(18), time(19), 1.6),
+                TrafficPeriod(time(19), time(20), 2.1),
+                TrafficPeriod(time(20), time(21), 1.4),
+                TrafficPeriod(time(21), time(21, 30), 0.8),
             )
         ),
         weekday_factors=WeekdayFactorProfile(
             {0: 0.85, 1: 0.95, 2: 1.0, 3: 1.05, 4: 1.30, 5: 1.40, 6: 1.20}
         ),
-        seasonal_factors=create_default_store_seasonal_profile(),
     )
 
 

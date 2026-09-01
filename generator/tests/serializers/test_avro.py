@@ -29,10 +29,10 @@ def _events() -> tuple[EventEnvelope, ...]:
             {
                 "order_id": "ORDER-001",
                 "store_id": "STORE-001",
-                "menu_id": "MENU-001",
-                "quantity": 2,
-                "unit_price": 9000,
-                "total_price": 18000,
+                "items": [
+                    {"menu_id": "MENU-001", "quantity": 2, "unit_price": 9000}
+                ],
+                "total_amount": 18000,
             },
         ),
         EventEnvelope(
@@ -45,11 +45,11 @@ def _events() -> tuple[EventEnvelope, ...]:
             {
                 "store_id": "STORE-001",
                 "order_id": "ORDER-001",
-                "menu_id": "MENU-001",
                 "ingredient_id": "ING-001",
                 "consumed_quantity": Decimal("150.5"),
                 "unit": "g",
                 "remaining_quantity": Decimal("9849.5"),
+                "inventory_sequence": 1,
             },
         ),
         EventEnvelope(
@@ -67,6 +67,7 @@ def _events() -> tuple[EventEnvelope, ...]:
                 "ordered_quantity": Decimal("40000"),
                 "unit": "g",
                 "expected_at": OCCURRED_AT + timedelta(days=2),
+                "purchase_order_sequence": 1,
             },
         ),
         EventEnvelope(
@@ -84,6 +85,8 @@ def _events() -> tuple[EventEnvelope, ...]:
                 "received_quantity": Decimal("40000"),
                 "unit": "g",
                 "remaining_quantity": Decimal("50000"),
+                "inventory_sequence": 2,
+                "purchase_order_sequence": 2,
             },
         ),
     )

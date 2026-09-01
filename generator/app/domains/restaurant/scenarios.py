@@ -183,6 +183,15 @@ class ScenarioTrafficProfile:
         )
 
 
+def customer_demand_scenario(scenario: RestaurantScenario) -> RestaurantScenario:
+    """Expose only customer-facing demand windows to Realtime Producer setup."""
+    return RestaurantScenario(
+        name=scenario.name,
+        traffic_windows=scenario.traffic_windows,
+        menu_windows=scenario.menu_windows,
+    )
+
+
 class ScenarioSchedule:
     """Applies a scenario closure without changing the base restaurant schedule."""
 

@@ -111,11 +111,11 @@ def test_order_publish_failure_survives_restart_and_retry_can_duplicate_order(
     with TestClient(app) as client:
         first = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
         second = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
 
     assert first.status_code == 500
@@ -165,7 +165,7 @@ def test_event_file_failure_does_not_rollback_committed_order(
     with TestClient(app) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
 
     assert response.status_code == 500
@@ -189,7 +189,7 @@ def test_corrupt_event_log_never_prevents_or_rebuilds_runtime_state(
     with TestClient(app) as client:
         response = client.post(
             "/stores/STORE-001/orders",
-            json={"menu_id": "MENU-001", "quantity": 1},
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
         )
 
     assert response.status_code == 201
@@ -206,7 +206,7 @@ def test_graceful_testclient_shutdown_keeps_committed_runtime_state(
         assert (
             client.post(
                 "/stores/STORE-001/orders",
-                json={"menu_id": "MENU-001", "quantity": 1},
+                json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
             ).status_code
             == 201
         )

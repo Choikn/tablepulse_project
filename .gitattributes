@@ -1,0 +1,6 @@
+# Keep repository text files on LF across Windows, WSL, and macOS worktrees.
+* text=auto eol=lf
+
+# Windows command scripts require CRLF when they are added in the future.
+*.bat text eol=crlf
+*.cmd text eol=crlf

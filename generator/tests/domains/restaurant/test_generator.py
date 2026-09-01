@@ -53,14 +53,12 @@ def test_generator_uses_active_store_menu_price_and_minimal_envelope() -> None:
     assert set(event.data) == {
         "order_id",
         "store_id",
-        "menu_id",
-        "quantity",
-        "unit_price",
-        "total_price",
+        "items",
+        "total_amount",
     }
     assert event.data["store_id"] == "STORE-001"
-    assert event.data["total_price"] == (
-        event.data["quantity"] * event.data["unit_price"]
+    assert event.data["total_amount"] == sum(
+        item["quantity"] * item["unit_price"] for item in event.data["items"]
     )
     assert not hasattr(event, "generated_at")
 
@@ -69,7 +67,12 @@ def test_generator_never_selects_an_inactive_store_menu() -> None:
     generator = create_generator(7, store_weights())
 
     selected_menu_ids = {
-        generator.generate("STORE-002", OCCURRED_AT).data["menu_id"] for _ in range(30)
+        menu_id
+        for _ in range(30)
+        for menu_id in [
+            item["menu_id"]
+            for item in generator.generate("STORE-002", OCCURRED_AT).data["items"]
+        ]
     }
 
     assert "MENU-004" not in selected_menu_ids
