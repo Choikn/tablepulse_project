@@ -27,14 +27,13 @@ def _order_event() -> EventEnvelope:
         "event-order-001",
         "order_created",
         "restaurant",
+        "historical-generator",
         datetime(2026, 1, 1, 12, tzinfo=SEOUL),
         "run-001",
         {
             "order_id": "ORDER-001",
             "store_id": "STORE-001",
-            "items": [
-                {"menu_id": "MENU-001", "quantity": 2, "unit_price": 9000}
-            ],
+            "items": [{"menu_id": "MENU-001", "quantity": 2, "unit_price": 9000}],
             "total_amount": 18000,
         },
     )
@@ -46,6 +45,7 @@ def _consumed_event() -> EventEnvelope:
         "event-consumed-001",
         "inventory_consumed",
         "restaurant",
+        "historical-generator",
         datetime(2026, 1, 1, 12, tzinfo=SEOUL),
         "run-001",
         {
@@ -96,6 +96,7 @@ def test_schema_invalid_json_is_written_as_raw_corrupted_payload(
                 "event-invalid",
                 "order_created",
                 "restaurant",
+                "historical-generator",
                 _order_event().occurred_at,
                 "run-001",
                 document["data"],
@@ -136,14 +137,13 @@ def test_referential_invalid_json_remains_contract_valid(
         event.event_id,
         event.event_type,
         event.domain,
+        event.source,
         event.occurred_at,
         event.run_id,
         (
             {
                 **event.data,
-                "items": [
-                    {**event.data["items"][0], field_name: invalid_reference_id}
-                ],
+                "items": [{**event.data["items"][0], field_name: invalid_reference_id}],
             }
             if field_name == "menu_id"
             else {**event.data, field_name: invalid_reference_id}

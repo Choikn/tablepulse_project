@@ -28,7 +28,7 @@ services:
       TIMEZONE: Asia/Seoul
     volumes:
       - ./generator/seeds/restaurant:/inputs/master:ro
-      - ./backend/examples/snapshot.json:/inputs/snapshot/snapshot.json:ro
+      - ${HISTORICAL_SNAPSHOT_PATH:-./backend/examples/snapshot.json}:/inputs/snapshot/snapshot.json:ro
     depends_on:
       postgres:
         condition: service_healthy

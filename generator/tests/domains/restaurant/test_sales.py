@@ -24,6 +24,7 @@ def create_order(menu_id: str = "MENU-001", quantity: int = 2) -> EventEnvelope:
         event_id="event-order-001",
         event_type="order_created",
         domain="restaurant",
+        source="historical-generator",
         occurred_at=OCCURRED_AT,
         run_id="simulation-001",
         data={
@@ -94,6 +95,7 @@ def test_sales_processor_requires_restaurant_order_created_event() -> None:
         event_id="event-1",
         event_type="inventory_consumed",
         domain="restaurant",
+        source="historical-generator",
         occurred_at=OCCURRED_AT,
         run_id="simulation-001",
         data={},

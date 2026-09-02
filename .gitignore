@@ -46,6 +46,9 @@ backend/data/events.jsonl
 *.db
 *.log
 
+# Local Historical Runner materialization output
+generator/output/
+
 
 # Terraform
 **/.terraform/*
@@ -53,3 +56,6 @@ backend/data/events.jsonl
 *.tfstate.*
 crash.log
 crash.*.log
+
+.agents
+.codex

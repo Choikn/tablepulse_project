@@ -42,6 +42,7 @@ _ENVELOPE_FIELDS = {
     "event_id",
     "event_type",
     "domain",
+    "source",
     "occurred_at",
     "run_id",
     "data",
@@ -249,6 +250,42 @@ def test_postgres_order_queues_contract_valid_pending_outbox_events(
     )
     assert purchase_event.payload["data"]["purchase_order_sequence"] == 1
     _assert_reconciled(postgres_session_factory)
+
+
+def test_postgres_snapshot_inventory_version_continues_in_first_realtime_event(
+    postgres_session_factory, settings, fixed_now
+) -> None:
+    snapshot = _snapshot_for_order(settings, ing_001_quantity=Decimal("20000"))
+    snapshot = replace(
+        snapshot,
+        inventory=tuple(replace(item, version=41) for item in snapshot.inventory),
+    )
+    app = _bootstrap_app(
+        postgres_session_factory,
+        settings,
+        fixed_now,
+        snapshot,
+        _id_factory("ORDER-SEQUENCE-CONTINUITY"),
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/stores/STORE-001/orders",
+            json={"items": [{"menu_id": "MENU-001", "quantity": 1}]},
+        )
+    assert response.status_code == 201
+
+    with postgres_session_factory() as session:
+        inventory = session.get(InventoryRecord, ("STORE-001", "ING-001"))
+        consumed_event = session.scalar(
+            select(OutboxEventRecord).where(
+                OutboxEventRecord.event_type == "inventory_consumed",
+                OutboxEventRecord.payload["data"]["ingredient_id"].astext == "ING-001",
+            )
+        )
+    assert inventory is not None and inventory.version == 42
+    assert consumed_event is not None
+    assert consumed_event.payload["data"]["inventory_sequence"] == 42
 
 
 def test_postgres_order_insufficient_or_missing_inventory_rolls_back(

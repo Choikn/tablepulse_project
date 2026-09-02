@@ -39,6 +39,7 @@ def test_manual_receipt_commits_state_and_emits_contract_event(
     assert inventory[0]["quantity"] == "17345.5"
     assert [event.event_type for event in publisher.events] == ["inventory_received"]
     event = publisher.events[0]
+    assert event.source == "backend"
     assert event.occurred_at == fixed_now
     assert event.data["remaining_quantity"] == Decimal("17345.5")
     assert restaurant_contract().normalize(event)
@@ -97,6 +98,7 @@ def test_receipt_file_publisher_writes_one_jsonl_event(
     assert response.status_code == 200
     [document] = [json.loads(line) for line in event_path.read_text().splitlines()]
     assert document["event_type"] == "inventory_received"
+    assert document["source"] == "backend"
     assert document["data"]["purchase_order_id"] == "PO-001"
 
 

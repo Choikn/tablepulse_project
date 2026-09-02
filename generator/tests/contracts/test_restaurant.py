@@ -16,6 +16,7 @@ def _event() -> EventEnvelope:
         "event-001",
         "inventory_consumed",
         "restaurant",
+        "historical-generator",
         datetime(2026, 1, 1, 12, tzinfo=SEOUL),
         "run-001",
         {
@@ -33,6 +34,7 @@ def _event() -> EventEnvelope:
 def test_restaurant_contract_normalizes_decimal_and_timestamp_wire_values() -> None:
     document = restaurant_contract().normalize(_event())
 
+    assert document["source"] == "historical-generator"
     assert document["occurred_at"] == "2026-01-01T12:00:00+09:00"
     assert document["data"] == {
         "store_id": "STORE-001",
@@ -53,6 +55,7 @@ def test_restaurant_contract_rejects_missing_or_wrong_payload_values() -> None:
         "event-001",
         "inventory_consumed",
         "restaurant",
+        "historical-generator",
         _event().occurred_at,
         "run-001",
         data,
@@ -67,6 +70,7 @@ def test_restaurant_contract_rejects_missing_or_wrong_payload_values() -> None:
         "event-001",
         "inventory_consumed",
         "restaurant",
+        "historical-generator",
         _event().occurred_at,
         "run-001",
         data,
@@ -78,3 +82,19 @@ def test_restaurant_contract_rejects_missing_or_wrong_payload_values() -> None:
 def test_restaurant_contract_rejects_event_type_schema_mismatch() -> None:
     with pytest.raises(ValueError, match="event_type/schema mismatch"):
         restaurant_contract().normalize(_event(), "inventory_received")
+
+
+def test_restaurant_contract_rejects_unknown_source() -> None:
+    event = EventEnvelope(
+        "1.0",
+        "event-001",
+        "inventory_consumed",
+        "restaurant",
+        "kinesis",
+        _event().occurred_at,
+        "run-001",
+        _event().data,
+    )
+
+    with pytest.raises(ValueError, match="source to be one of"):
+        restaurant_contract().normalize(event)

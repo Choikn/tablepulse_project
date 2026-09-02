@@ -28,7 +28,7 @@ from backend.app.service import (
     ReceiptView,
 )
 from backend.app.state import OrderStatus, PurchaseOrderStatus
-from restaurant_contract.event import EventEnvelope
+from restaurant_contract.event import BACKEND_SOURCE, EventEnvelope
 from restaurant_contract.validator import restaurant_contract
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -519,6 +519,7 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
             str(uuid4()),
             "order_created",
             "restaurant",
+            BACKEND_SOURCE,
             occurred_at,
             self._run_id,
             {
@@ -552,6 +553,7 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
             str(uuid4()),
             "inventory_consumed",
             "restaurant",
+            BACKEND_SOURCE,
             occurred_at,
             self._run_id,
             {
@@ -573,6 +575,7 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
             str(uuid4()),
             "purchase_order_created",
             "restaurant",
+            BACKEND_SOURCE,
             occurred_at,
             self._run_id,
             {
@@ -598,6 +601,7 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
             str(uuid4()),
             "inventory_received",
             "restaurant",
+            BACKEND_SOURCE,
             occurred_at,
             self._run_id,
             {

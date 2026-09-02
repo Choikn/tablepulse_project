@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from backend.app.db_models import OutboxEventRecord
 from backend.app.events import EventPublisher
+from backend.app.logging_utils import format_kst
 from restaurant_contract.event import EventEnvelope
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -64,7 +65,9 @@ class OutboxWorker:
         for event in claimed:
             try:
                 envelope = event_envelope_from_payload(event.payload)
-                self._publisher.publish((envelope,))
+                # The outbox payload stays canonical.  This timestamp is created
+                # only when the Worker builds the outgoing Data Platform record.
+                self._publisher.publish((envelope,), ingested_at=self._now())
             except Exception as error:
                 self._mark_failure(event.outbox_id, error)
                 failed += 1
@@ -155,7 +158,7 @@ class OutboxWorker:
                     self._worker_id,
                     row.event_id,
                     next_attempt,
-                    row.available_at.isoformat(),
+                    format_kst(row.available_at),
                 )
         except Exception:
             LOGGER.exception("outbox failure mark failed worker=%s", self._worker_id)
@@ -197,6 +200,7 @@ def event_envelope_from_payload(payload: Mapping[str, object]) -> EventEnvelope:
         _required_string(payload, "event_id"),
         event_type,
         _required_string(payload, "domain"),
+        _required_string(payload, "source"),
         _aware_datetime(_required_string(payload, "occurred_at"), "occurred_at"),
         _required_string(payload, "run_id"),
         restored_data,

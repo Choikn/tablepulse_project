@@ -36,5 +36,6 @@ def test_compose_declares_postgres_bootstrap_backend_and_worker() -> None:
     assert "run_outbox_worker.py" in compose
     assert "./generator/seeds/restaurant:/inputs/master:ro" in compose
     assert (
-        "./backend/examples/snapshot.json:/inputs/snapshot/snapshot.json:ro" in compose
+        "${HISTORICAL_SNAPSHOT_PATH:-./backend/examples/snapshot.json}:/inputs/snapshot/snapshot.json:ro"
+        in compose
     )

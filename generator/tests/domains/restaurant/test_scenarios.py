@@ -111,6 +111,7 @@ def test_closure_blocks_historical_sales_but_not_procurement_events() -> None:
         "receipt-001",
         "inventory_received",
         "restaurant",
+        "historical-generator",
         occurred_at,
         "run-001",
         {"store_id": "STORE-001"},
@@ -120,6 +121,7 @@ def test_closure_blocks_historical_sales_but_not_procurement_events() -> None:
         "po-001",
         "purchase_order_created",
         "restaurant",
+        "historical-generator",
         occurred_at,
         "run-001",
         {"store_id": "STORE-001"},
@@ -138,12 +140,24 @@ def test_closure_blocks_historical_sales_but_not_procurement_events() -> None:
             raise AssertionError("closure must prevent inventory consumption")
 
     class Procurement:
+        def __init__(self) -> None:
+            self._received = False
+            self._reordered = False
+
         def receive_due(self, when: datetime) -> tuple[EventEnvelope, ...]:
+            del when
+            if self._received:
+                return ()
+            self._received = True
             return (receipt,)
 
         def evaluate_reorders(
             self, when: datetime, run_id: str
         ) -> tuple[EventEnvelope, ...]:
+            del when, run_id
+            if self._reordered:
+                return ()
+            self._reordered = True
             return (reorder,)
 
     controller = TrafficController(
@@ -273,15 +287,14 @@ def test_stockout_override_preserves_inventory_and_suppresses_consumption() -> N
         "order-001",
         "order_created",
         "restaurant",
+        "historical-generator",
         START_AT,
         "run-001",
         {
             "order_id": "order-001",
             "store_id": "STORE-001",
-                "items": [
-                    {"menu_id": "MENU-001", "quantity": 1, "unit_price": 9300}
-                ],
-                "total_amount": 9300,
+            "items": [{"menu_id": "MENU-001", "quantity": 1, "unit_price": 9300}],
+            "total_amount": 9300,
         },
     )
     processor = SalesInventoryProcessor(master_data, inventory, random.Random(42))

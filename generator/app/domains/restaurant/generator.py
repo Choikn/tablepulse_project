@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from restaurant_contract.event import EventEnvelope
+from restaurant_contract.event import HISTORICAL_GENERATOR_SOURCE, EventEnvelope
 
 from app.domains.restaurant.basket import choose_order_items
 from app.domains.restaurant.models import RestaurantMasterData, StoreMenu
@@ -83,6 +83,7 @@ class RestaurantOrderGenerator:
             event_id=self._new_id(),
             event_type="order_created",
             domain="restaurant",
+            source=HISTORICAL_GENERATOR_SOURCE,
             occurred_at=occurred_at,
             run_id=self._run_id,
             data=payload.as_data(),

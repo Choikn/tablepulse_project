@@ -61,6 +61,7 @@ def test_reorder_creates_purchase_order_without_increasing_inventory() -> None:
     assert len(events) == 1
     event = events[0]
     assert event.event_type == "purchase_order_created"
+    assert event.source == "historical-generator"
     assert event.data["store_id"] == "STORE-001"
     assert event.data["ingredient_id"] == "ING-001"
     assert event.data["ordered_quantity"] == Decimal("40000")
@@ -125,6 +126,8 @@ def test_receipt_is_derived_only_when_purchase_order_is_due() -> None:
     assert len(receipts) == 1
     receipt = receipts[0]
     assert receipt.event_type == "inventory_received"
+    assert receipt.source == "historical-generator"
+    assert receipt.occurred_at == ORDERED_AT + timedelta(days=2)
     assert receipt.data["received_quantity"] == Decimal("40000")
     assert receipt.data["remaining_quantity"] == Decimal("50000")
     assert inventory.balance_for("STORE-001", "ING-001").quantity == Decimal("50000")

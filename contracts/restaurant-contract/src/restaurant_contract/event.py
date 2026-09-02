@@ -6,6 +6,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
+HISTORICAL_GENERATOR_SOURCE = "historical-generator"
+BACKEND_SOURCE = "backend"
+EVENT_SOURCES = frozenset({HISTORICAL_GENERATOR_SOURCE, BACKEND_SOURCE})
+
 
 @dataclass(frozen=True, slots=True)
 class EventEnvelope:
@@ -15,6 +19,7 @@ class EventEnvelope:
     event_id: str
     event_type: str
     domain: str
+    source: str
     occurred_at: datetime
     run_id: str
     data: Mapping[str, object]

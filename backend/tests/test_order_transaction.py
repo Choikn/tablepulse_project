@@ -60,6 +60,7 @@ def test_successful_order_commits_inventory_and_emits_contract_events(
         "ING-004",
     ]
     assert all(event.occurred_at == fixed_now for event in publisher.events)
+    assert {event.source for event in publisher.events} == {"backend"}
     assert all(restaurant_contract().normalize(event) for event in publisher.events)
 
 
@@ -133,6 +134,7 @@ def test_reorder_creates_one_pending_purchase_order_after_consumption(
         "inventory_consumed",
         "purchase_order_created",
     ]
+    assert {event.source for event in publisher.events} == {"backend"}
     purchase_order = purchase_orders["purchase_orders"][0]
     assert purchase_order == {
         "purchase_order_id": "ID-006",
@@ -199,6 +201,7 @@ def test_file_publisher_writes_contract_jsonl_after_success(
         "inventory_consumed",
     ]
     assert documents[1]["data"]["consumed_quantity"] == "150"
+    assert {document["source"] for document in documents} == {"backend"}
 
 
 def test_publisher_failure_keeps_committed_state_and_returns_500(

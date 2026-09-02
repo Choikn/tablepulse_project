@@ -24,14 +24,13 @@ def _events() -> tuple[EventEnvelope, ...]:
             "event-order",
             "order_created",
             "restaurant",
+            "historical-generator",
             OCCURRED_AT,
             "run-001",
             {
                 "order_id": "ORDER-001",
                 "store_id": "STORE-001",
-                "items": [
-                    {"menu_id": "MENU-001", "quantity": 2, "unit_price": 9000}
-                ],
+                "items": [{"menu_id": "MENU-001", "quantity": 2, "unit_price": 9000}],
                 "total_amount": 18000,
             },
         ),
@@ -40,6 +39,7 @@ def _events() -> tuple[EventEnvelope, ...]:
             "event-consumed",
             "inventory_consumed",
             "restaurant",
+            "historical-generator",
             OCCURRED_AT,
             "run-001",
             {
@@ -57,6 +57,7 @@ def _events() -> tuple[EventEnvelope, ...]:
             "event-po",
             "purchase_order_created",
             "restaurant",
+            "historical-generator",
             OCCURRED_AT,
             "run-001",
             {
@@ -75,6 +76,7 @@ def _events() -> tuple[EventEnvelope, ...]:
             "event-received",
             "inventory_received",
             "restaurant",
+            "historical-generator",
             OCCURRED_AT,
             "run-001",
             {

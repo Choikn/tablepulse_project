@@ -8,13 +8,20 @@ from uuid import uuid4
 
 import pytest
 from backend.app.db_models import (
+    AreaRecord,
     BootstrapMetadata,
+    IngredientRecord,
     InventoryMovementRecord,
     InventoryPolicyRecord,
     InventoryRecord,
+    MenuRecord,
     OutboxEventRecord,
     PurchaseOrderRecord,
+    RecipeRecord,
+    StoreMenuRecord,
     StoreOperationalStatusRecord,
+    StoreRecord,
+    SupplierRecord,
 )
 from backend.app.master_data import load_master_data
 from backend.app.postgres_bootstrap import (
@@ -25,6 +32,44 @@ from backend.app.snapshot import load_historical_snapshot
 from sqlalchemy import func, select
 
 pytestmark = pytest.mark.postgres
+
+
+def test_master_seed_is_persisted_before_operational_snapshot(
+    postgres_session_factory, settings, fixed_now
+) -> None:
+    master_data = load_master_data(settings.master_data_dir)
+    snapshot = load_historical_snapshot(settings.snapshot_path)
+    with postgres_session_factory() as session:
+        bootstrap_postgres_from_snapshot(
+            session, master_data, snapshot, lambda: fixed_now
+        )
+
+    with postgres_session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(AreaRecord)) == len(
+            master_data.areas
+        )
+        assert session.scalar(select(func.count()).select_from(StoreRecord)) == len(
+            master_data.stores
+        )
+        assert session.scalar(select(func.count()).select_from(MenuRecord)) == len(
+            master_data.menus
+        )
+        assert session.scalar(select(func.count()).select_from(StoreMenuRecord)) == len(
+            master_data.store_menus
+        )
+        assert session.scalar(
+            select(func.count()).select_from(IngredientRecord)
+        ) == len(master_data.ingredients)
+        assert session.scalar(select(func.count()).select_from(RecipeRecord)) == len(
+            master_data.recipes
+        )
+        assert session.scalar(select(func.count()).select_from(SupplierRecord)) == len(
+            master_data.suppliers
+        )
+        store = session.get(StoreRecord, "STORE-001")
+        ingredient = session.get(IngredientRecord, "ING-001")
+    assert store is not None and store.area_id == "AREA-001"
+    assert ingredient is not None and ingredient.supplier_id == "SUP-001"
 
 
 def test_snapshot_bootstrap_creates_projection_opening_ledger_and_statuses(

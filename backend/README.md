@@ -22,14 +22,19 @@ PostgreSQL Operational Source of Truth
 Outbox Worker
         ↓
 EventPublisher
-        ↓
-[Data Platform TBD]
+        ↓  Architecture target
+Kinesis
+├── Firehose → S3 Bronze
+└── Managed Flink → DynamoDB Realtime Serving Projection
+
+S3 Bronze → periodic batch → Silver/Gold
 ```
 
-Master Data는 deterministic Seed JSON에서 읽기 전용으로 읽습니다. Historical
-Snapshot은 one-time bootstrap input이며 runtime Source of Truth가 아닙니다.
-bootstrap 이후에는 PostgreSQL만 운영 상태를 소유하며 Snapshot을 재적용하지
-않습니다.
+Seed JSON은 Historical Generator의 입력이자 PostgreSQL Master bootstrap source입니다.
+PostgreSQL mode의 Backend는 Stable Master Data를 JSON에서 직접 읽지 않고 DB Master
+table에서 조회합니다. Historical Snapshot은 one-time operational-state bootstrap input이며
+runtime Source of Truth가 아닙니다. bootstrap 이후에는 PostgreSQL만 운영 상태를 소유하며
+Snapshot을 재적용하지 않습니다.
 
 ## Persistence mode
 
@@ -173,6 +178,10 @@ Receipt Event는 `inventory_received`입니다. 각 outbox payload는 shared
 `restaurant-contract`의 Contract v1 EventEnvelope이므로 worker가 domain entity를
 다시 조회하거나 Event를 재조립하지 않아도 됩니다.
 
+모든 Backend EventEnvelope의 `source`는 `backend`입니다. 이는 Canonical Event를 처음
+만든 logical producer를 뜻하며, Kinesis·Firehose·S3 같은 transport/storage component나
+`RUN_ID` 실행 lineage와는 다른 책임입니다.
+
 ## Outbox Worker와 delivery semantics
 
 Outbox Worker는 FastAPI process와 별도로 동작합니다.
@@ -194,13 +203,36 @@ worker가 종료되면 동일 `event_id`가 다시 전달될 수 있습니다. d
 `event_id`를 deduplication identity로 사용해야 합니다. exactly-once delivery를
 주장하지 않습니다.
 
+Outbox JSONB payload는 producer-owned Canonical EventEnvelope만 보존하며
+`ingested_at`을 저장하지 않습니다. Worker가 Data Platform publish record를 만들 때 UTC
+`ingested_at`을 설정합니다. 이 값은 `outbox_events.created_at`과 다릅니다.
+
+```text
+occurred_at          = business Event 발생 시각
+outbox_events.created_at = Backend transaction에서 Outbox row를 만든 시각
+ingested_at          = Worker가 Kinesis publish record를 만든 시각
+processed_at         = Flink 또는 downstream processing 시각
+```
+
+publish retry에서는 같은 `event_id`를 유지하고 각 publish attempt의 `ingested_at`을 새로
+생성합니다. 현재 repository에는 Kinesis publisher/resource가 아직 구현되지 않았고,
+File publisher는 같은 transport record shape을 local 검증용으로 사용합니다.
+
 ## Bootstrap
 
 ```text
 Alembic migration
+→ Stable Master Seed idempotent bootstrap
 → Historical Snapshot 1.1 one-time import
 → bootstrap marker 기록
 ```
+
+Stable Master Seed의 `areas`, `stores`, `menus`, `store_menus`, `ingredients`,
+`recipes`, `suppliers`는 PostgreSQL Master table에 적재됩니다. PostgreSQL mode의
+Backend는 주문 검증, 메뉴 가용성, BOM, Supplier 관계를 이 table에서 읽습니다.
+`supplier_lead_times.json`은 이번 범위에서 policy input으로 유지하며,
+`initial_inventory.json`과 `reorder_policies.json`은 Master bootstrap이 아니라
+Historical Snapshot operational-state bootstrap 경로를 유지합니다.
 
 Snapshot에 operational state가 없는 Store는 `NOT_INITIALIZED`가 됩니다. Seed
 inventory fallback은 만들지 않습니다. bootstrap marker가 존재하면 restart나
@@ -214,6 +246,14 @@ DATABASE_URL=postgresql+psycopg://restaurant:restaurant@localhost:5432/restauran
 MASTER_DATA_DIR=../generator/seeds/restaurant \
 SNAPSHOT_PATH=/path/to/snapshot.json \
 uv run python scripts/bootstrap_postgres.py
+```
+
+Compose에서는 기본 예제 Snapshot을 사용합니다. 생성한 Historical run을 선택하려면
+다음처럼 `HISTORICAL_SNAPSHOT_PATH`를 명시합니다.
+
+```bash
+HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
+docker compose up --build -d
 ```
 
 ## 로컬 실행과 검증
@@ -263,15 +303,19 @@ uv run python scripts/run_outbox_worker.py --once
 | --- | --- | --- |
 | `PERSISTENCE_BACKEND` | 전체 | `file` 또는 `postgres` |
 | `DATABASE_URL` | PostgreSQL | postgres mode에서 필수인 연결 문자열 |
-| `MASTER_DATA_DIR` | 전체 | 읽기 전용 Master Seed directory |
+| `MASTER_DATA_DIR` | file / PostgreSQL bootstrap | 읽기 전용 Master Seed directory. PostgreSQL runtime은 `supplier_lead_times.json`만 여기서 읽고 Stable Master는 DB에서 조회 |
 | `SNAPSHOT_PATH` | file / bootstrap | Historical Snapshot 1.1 input |
 | `RUNTIME_STATE_PATH` | file | mutable `runtime_state.json` 경로 |
 | `BOOTSTRAP_MODE` | file | 현재 `if_empty`만 지원 |
 | `TIMEZONE` | 전체 | operational transaction timezone |
-| `RUN_ID` | 전체 | Backend EventEnvelope `run_id` |
+| `RUN_ID` | 전체 | Backend EventEnvelope `run_id` 실행 lineage |
 | `EVENT_PUBLISHER` | file mode / worker | `memory` 또는 `file` |
 | `EVENT_LOG_FILE` | file publisher | `EVENT_PUBLISHER=file`일 때 필수 |
 | `OUTBOX_WORKER_ID` | worker | worker lease 식별자 |
+
+Backend의 operator-facing log와 Outbox retry 시각은 host/container timezone과 무관하게
+`Asia/Seoul`로 출력한다. 이는 표시 규칙이며 DB lease/retry, `ingested_at` 등 내부 instant의
+UTC semantics를 바꾸지 않는다.
 
 ## 보장과 한계
 
@@ -300,15 +344,13 @@ PostgreSQL mode 보장에 포함되지 않습니다.
 
 ```text
 FastAPI → PostgreSQL → Transactional Outbox → Outbox Worker
-→ EventPublisher → [Data Platform TBD]
+→ EventPublisher → Kinesis → Firehose/S3 Bronze 및 Flink/DynamoDB
 ```
 
-EventPublisher 이후 기술과 구현 순서는 아직 확정되지 않았습니다. 후보 기술과
-향후 아키텍처 설계는 PLAN.md에서 관리합니다.
+Kinesis, Firehose, Flink, DynamoDB, S3 batch resource/job은 Architecture 결정 상태이며
+repository에는 아직 별도 implementation/provisioning 작업으로 남아 있습니다. 현재 Backend가
+구현하는 범위는 Outbox와 publish representation 경계까지입니다.
 
 - [전체 프로젝트 README](../README.md)
-- [PLAN.md](../PLAN.md): 현재 상태와 다음 Architecture Design
-- [AGENTS.md](../AGENTS.md): 개발 및 architecture invariant
-
-
-<!-- TRE-33: backend-test CI job 동작 확인용 trivial 변경 -->
+- [Data Platform 논리 모델](../docs/data-platform-logical-model.md): Event와 분석 계층의 책임 경계
+- [Data Platform Architecture Decision](../docs/data-platform-architecture-evaluation.md): Realtime/Batch 경로와 구현 ADR 근거

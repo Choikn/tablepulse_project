@@ -13,6 +13,7 @@ def test_json_serializer_returns_utf8_payload_with_datetime_and_decimal() -> Non
         "event-001",
         "inventory_consumed",
         "restaurant",
+        "historical-generator",
         datetime(2026, 1, 1, 12, tzinfo=ZoneInfo("Asia/Seoul")),
         "run-001",
         {
@@ -30,5 +31,6 @@ def test_json_serializer_returns_utf8_payload_with_datetime_and_decimal() -> Non
 
     assert isinstance(payload, bytes)
     document = json.loads(payload)
+    assert document["source"] == "historical-generator"
     assert document["occurred_at"] == "2026-01-01T12:00:00+09:00"
     assert document["data"]["remaining_quantity"] == "12.50"

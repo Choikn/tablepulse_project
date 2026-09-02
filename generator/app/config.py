@@ -19,10 +19,10 @@ class SimulationMode(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Settings:
-    """Validated producer settings.
+    """Validated Realtime Producer settings.
 
-    Historical values remain parseable until a dedicated Historical runner owns
-    its own CLI configuration.
+    Historical mode remains parseable for compatibility, but its CLI settings
+    are owned by ``scripts.run_historical`` rather than ``app.main``.
     """
 
     mode: SimulationMode

@@ -232,7 +232,9 @@ Backend API에 위임하고, Realtime Event는 Backend transaction/outbox에서 
 
 ## Data Platform
 
-Data Platform은 Bronze → Silver → Gold 구조를 기준으로 설계합니다.
+Data Platform은 Bronze → Silver → Gold 구조를 기준으로 설계합니다. 최신 기술 Source of
+Truth는 [`docs/data-platform-logical-model.md`](docs/data-platform-logical-model.md)와
+[`docs/data-platform-architecture-evaluation.md`](docs/data-platform-architecture-evaluation.md)입니다.
 
 ### Bronze
 
@@ -281,7 +283,9 @@ Stockout Risk
 Reorder Recommendation
 ```
 
-Gold Dataset의 구체적인 구성은 사용자 요구사항을 기준으로 확정합니다.
+Gold는 최근 메뉴 판매, 재료 소비 속도, inventory projection, Stockout Risk, reorder
+recommendation을 위한 Dataset을 사용합니다. Realtime serving projection과 periodic
+authoritative Gold의 freshness/recovery 책임은 Architecture 문서에서 구분합니다.
 
 ---
 
@@ -337,6 +341,31 @@ data
 ```
 
 Historical Simulator와 Operational Backend에서 발생한 Event는 동일한 Event Contract를 기준으로 Data Platform에 전달됩니다.
+
+## Historical Snapshot으로 로컬 Backend bootstrap
+
+Historical run은 분석용 `events.jsonl`과 Backend PostgreSQL 초기 상태용 `snapshot.json`을 함께
+생성합니다. Compose 기본 실행은 `backend/examples/snapshot.json`을 사용하므로, 생성한 Historical
+run을 사용하려면 다음처럼 Snapshot 경로를 명시합니다.
+
+```bash
+HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
+docker compose up --build -d
+```
+
+PostgreSQL bootstrap은 한 database volume에 한 번만 적용됩니다. 이미 다른 Snapshot으로 실행한
+로컬 환경에서 run을 바꾸려면 먼저 아래 명령으로 volume을 초기화한 뒤 다시 실행해야 합니다.
+이 명령은 로컬 Compose PostgreSQL 데이터를 삭제합니다.
+
+```bash
+docker compose down -v
+
+HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
+docker compose up --build -d
+```
+
+Historical Event History 전체를 PostgreSQL에 replay하지 않습니다. `events.jsonl`은 Bronze/Silver/Gold
+분석 경로의 입력이고, `snapshot.json`만 현재 Operational State bootstrap에 사용합니다.
 
 ---
 

@@ -7,7 +7,6 @@ event stream and reports only aggregate counts and tracemalloc's peak.
 from __future__ import annotations
 
 import argparse
-import random
 import tracemalloc
 from collections import Counter
 from datetime import datetime, timedelta
@@ -18,6 +17,7 @@ from app.domains.restaurant.generator import RestaurantOrderGenerator
 from app.domains.restaurant.historical import (
     RestaurantHistoricalGenerator,
     create_historical_inventory_state,
+    create_historical_rngs,
 )
 from app.domains.restaurant.inventory import load_initial_inventory
 from app.domains.restaurant.master_data import load_restaurant_master_data
@@ -59,9 +59,9 @@ def main() -> None:
             if isinstance(items, list):
                 for item in items:
                     if isinstance(item, dict) and isinstance(item.get("menu_id"), str):
-                        menu_counts_by_season.setdefault(
-                            str(season), Counter()
-                        )[item["menu_id"]] += 1
+                        menu_counts_by_season.setdefault(str(season), Counter())[
+                            item["menu_id"]
+                        ] += 1
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     print(
@@ -83,7 +83,7 @@ def _simulator(start_at: datetime, end_at: datetime) -> RestaurantHistoricalGene
     inventory, lifecycle = create_historical_inventory_state(
         master_data, load_initial_inventory()
     )
-    rng = random.Random(42)
+    rng, traffic_rng, arrival_rng = create_historical_rngs(42)
     scenario = create_restaurant_scenario("normal")
     area_by_id = {area.area_id: area for area in master_data.areas}
     traffic_by_store = {
@@ -115,6 +115,8 @@ def _simulator(start_at: datetime, end_at: datetime) -> RestaurantHistoricalGene
         rng,
         run_id,
         store_lifecycle=lifecycle,
+        traffic_rng=traffic_rng,
+        arrival_rng=arrival_rng,
     )
 
 

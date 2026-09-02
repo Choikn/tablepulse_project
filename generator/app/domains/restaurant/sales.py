@@ -139,6 +139,7 @@ def _inventory_consumed_event(
         event_id=event_id,
         event_type="inventory_consumed",
         domain="restaurant",
+        source=order_event.source,
         occurred_at=order_event.occurred_at,
         run_id=order_event.run_id,
         data={

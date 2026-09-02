@@ -21,7 +21,7 @@ from backend.app.state import (
     StoreInitializationStatus,
 )
 from backend.app.storage import FileRuntimeStore
-from restaurant_contract.event import EventEnvelope
+from restaurant_contract.event import BACKEND_SOURCE, EventEnvelope
 
 
 @dataclass
@@ -418,6 +418,7 @@ class OperationalStateService:
                 self._id_factory(),
                 "inventory_consumed",
                 "restaurant",
+                BACKEND_SOURCE,
                 order.created_at,
                 self._run_id,
                 {
@@ -612,6 +613,7 @@ class OperationalStateService:
             self._id_factory(),
             "order_created",
             "restaurant",
+            BACKEND_SOURCE,
             order.created_at,
             self._run_id,
             {
@@ -637,6 +639,7 @@ class OperationalStateService:
             purchase_order.purchase_order_id,
             "purchase_order_created",
             "restaurant",
+            BACKEND_SOURCE,
             occurred_at,
             self._run_id,
             {
@@ -663,6 +666,7 @@ class OperationalStateService:
             self._id_factory(),
             "inventory_received",
             "restaurant",
+            BACKEND_SOURCE,
             occurred_at,
             self._run_id,
             {

@@ -8,12 +8,26 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from backend.app.db_models import (
+    AreaRecord,
+    IngredientRecord,
+    MenuRecord,
+    RecipeRecord,
+    StoreMenuRecord,
+    StoreRecord,
+    SupplierRecord,
+)
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 
 @dataclass(frozen=True, slots=True)
 class Store:
     store_id: str
     name: str
     area_id: str
+    store_size: str
+    seat_count: int
     opened_at: str
     is_active: bool
 
@@ -75,6 +89,8 @@ def load_master_data(seed_dir: Path) -> BackendMasterData:
             _string(item, "store_id"),
             _string(item, "name"),
             _string(item, "area_id"),
+            _string(item, "store_size"),
+            _positive_int(item, "seat_count"),
             _string(item, "opened_at"),
             _bool(item, "is_active"),
         )
@@ -129,6 +145,103 @@ def load_master_data(seed_dir: Path) -> BackendMasterData:
     )
     return BackendMasterData(
         areas, stores, menus, store_menus, ingredients, recipes, suppliers, lead_times
+    )
+
+
+def load_supplier_lead_times(seed_dir: Path) -> tuple[SupplierLeadTime, ...]:
+    """Load the policy input intentionally kept outside PostgreSQL Master Data."""
+    return tuple(
+        SupplierLeadTime(
+            _string(item, "supplier_id"),
+            _non_negative_int(item, "lead_time_days"),
+        )
+        for item in _records(seed_dir, "supplier_lead_times")
+    )
+
+
+def load_master_data_from_postgres(
+    session: Session, supplier_lead_times: tuple[SupplierLeadTime, ...]
+) -> BackendMasterData:
+    """Build the existing domain representation from persisted Stable Master Data."""
+    areas = tuple(
+        {
+            "area_id": row.area_id,
+            "region": row.region,
+            "district": row.district,
+            "commercial_type": row.commercial_type,
+            "weekday_demand_index": row.weekday_demand_index,
+            "weekend_demand_index": row.weekend_demand_index,
+            "lunch_demand_index": row.lunch_demand_index,
+            "dinner_demand_index": row.dinner_demand_index,
+        }
+        for row in session.scalars(select(AreaRecord).order_by(AreaRecord.area_id))
+    )
+    suppliers = tuple(
+        {"supplier_id": row.supplier_id, "name": row.name}
+        for row in session.scalars(
+            select(SupplierRecord).order_by(SupplierRecord.supplier_id)
+        )
+    )
+    stores = tuple(
+        Store(
+            row.store_id,
+            row.name,
+            row.area_id,
+            row.store_size,
+            row.seat_count,
+            row.opened_at.isoformat(),
+            row.is_active,
+        )
+        for row in session.scalars(select(StoreRecord).order_by(StoreRecord.store_id))
+    )
+    menus = tuple(
+        Menu(row.menu_id, row.name, row.category)
+        for row in session.scalars(select(MenuRecord).order_by(MenuRecord.menu_id))
+    )
+    store_menus = tuple(
+        StoreMenu(row.store_id, row.menu_id, row.unit_price, row.is_active)
+        for row in session.scalars(
+            select(StoreMenuRecord).order_by(
+                StoreMenuRecord.store_id, StoreMenuRecord.menu_id
+            )
+        )
+    )
+    ingredients = tuple(
+        Ingredient(row.ingredient_id, row.name, row.unit, row.supplier_id)
+        for row in session.scalars(
+            select(IngredientRecord).order_by(IngredientRecord.ingredient_id)
+        )
+    )
+    recipes = tuple(
+        RecipeLine(row.menu_id, row.ingredient_id, row.quantity)
+        for row in session.scalars(
+            select(RecipeRecord).order_by(
+                RecipeRecord.menu_id, RecipeRecord.ingredient_id
+            )
+        )
+    )
+    # Before bootstrap the PostgreSQL schema is intentionally empty so /healthz can
+    # report the existing NOT_READY state without falling back to seed JSON.
+    if areas or suppliers or stores or menus or store_menus or ingredients or recipes:
+        _validate(
+            areas,
+            suppliers,
+            stores,
+            menus,
+            store_menus,
+            ingredients,
+            recipes,
+            supplier_lead_times,
+        )
+    return BackendMasterData(
+        areas,
+        stores,
+        menus,
+        store_menus,
+        ingredients,
+        recipes,
+        suppliers,
+        supplier_lead_times,
     )
 
 

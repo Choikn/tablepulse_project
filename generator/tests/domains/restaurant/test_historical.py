@@ -51,6 +51,7 @@ def _generator(
     seed: int,
     schedule: object,
     rate: float,
+    interval: timedelta = timedelta(minutes=1),
 ) -> RestaurantHistoricalGenerator:
     master_data = load_restaurant_master_data()
     inventory = InventoryState.from_initial_inventory(
@@ -76,6 +77,7 @@ def _generator(
         ),
         rng=rng,
         run_id="simulation-001",
+        interval=interval,
     )
 
 
@@ -95,11 +97,43 @@ def test_historical_generation_streams_orders_and_recipe_consumption() -> None:
     assert orders
     assert consumption_events
     assert all(
-        start_at <= event.occurred_at <= start_at + timedelta(minutes=4)
+        start_at <= event.occurred_at < start_at + timedelta(minutes=5)
         for event in generated
     )
+    assert {event.source for event in generated} == {"historical-generator"}
     order_ids = {event.data["order_id"] for event in orders}
     assert {event.data["order_id"] for event in consumption_events} <= order_ids
+
+
+def test_historical_orders_are_distributed_and_ordered_within_five_minute_bucket() -> (
+    None
+):
+    start_at = datetime(2026, 1, 5, 12, 0, tzinfo=SEOUL)
+    events = list(
+        _generator(
+            start_at,
+            start_at,
+            42,
+            AlwaysOpenSchedule(),
+            5.0,
+            interval=timedelta(minutes=5),
+        ).generate()
+    )
+    order_times = [
+        event.occurred_at for event in events if event.event_type == "order_created"
+    ]
+
+    assert len(order_times) > 1
+    assert all(
+        start_at <= occurred_at < start_at + timedelta(minutes=5)
+        for occurred_at in order_times
+    )
+    assert order_times == sorted(order_times)
+    assert len(set(order_times)) > 1
+    assert all(occurred_at.tzinfo == SEOUL for occurred_at in order_times)
+    assert [event.occurred_at for event in events] == sorted(
+        event.occurred_at for event in events
+    )
 
 
 def test_historical_generation_respects_schedule_availability() -> None:

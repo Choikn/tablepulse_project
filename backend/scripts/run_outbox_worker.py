@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 import sys
 import time
@@ -17,6 +16,7 @@ def main() -> None:
         sys.path.insert(0, str(PROJECT_ROOT))
     from backend.app.db import DatabaseSettings, create_session_factory
     from backend.app.events import FileEventPublisher, InMemoryEventPublisher
+    from backend.app.logging_utils import configure_console_logging
     from backend.app.outbox_worker import OutboxWorker
 
     parser = argparse.ArgumentParser(description="Dispatch PostgreSQL outbox rows")
@@ -29,7 +29,7 @@ def main() -> None:
     if args.batch_size <= 0 or args.poll_interval <= 0:
         parser.error("batch-size and poll-interval must be positive")
 
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    configure_console_logging(os.getenv("LOG_LEVEL", "INFO"))
     publisher_kind = os.getenv("EVENT_PUBLISHER", "file")
     if publisher_kind == "file":
         event_log_file = os.getenv("EVENT_LOG_FILE")

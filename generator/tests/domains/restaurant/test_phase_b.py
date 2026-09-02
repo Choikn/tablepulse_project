@@ -124,10 +124,18 @@ def test_snapshot_excludes_unopened_state_and_completed_purchase_orders(
         start_at, start_at + timedelta(days=3) - timedelta(minutes=1), low_inventory
     )
 
+    purchase_order_times: dict[str, datetime] = {}
     receipt_ids: set[str] = set()
     for event in historical.generate():
+        if event.event_type == "purchase_order_created":
+            purchase_order_id = event.data["purchase_order_id"]
+            assert isinstance(purchase_order_id, str)
+            purchase_order_times[purchase_order_id] = event.occurred_at
         if event.event_type == "inventory_received":
-            receipt_ids.add(event.data["purchase_order_id"])
+            purchase_order_id = event.data["purchase_order_id"]
+            assert isinstance(purchase_order_id, str)
+            receipt_ids.add(purchase_order_id)
+            assert purchase_order_times[purchase_order_id] < event.occurred_at
     snapshot = historical.final_snapshot()
     path = tmp_path / "snapshot.json"
     snapshot.write(path)
@@ -137,9 +145,7 @@ def test_snapshot_excludes_unopened_state_and_completed_purchase_orders(
     assert {item.store_id for item in snapshot.inventory} == {"STORE-001"}
     assert {item.store_id for item in snapshot.inventory_policies} == {"STORE-001"}
     assert snapshot.inventory_policies == tuple(
-        policy
-        for policy in load_reorder_policies()
-        if policy.store_id == "STORE-001"
+        policy for policy in load_reorder_policies() if policy.store_id == "STORE-001"
     )
     assert (
         HistoricalOperationalSnapshot.load(path).to_json_bytes()

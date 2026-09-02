@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
 
-from restaurant_contract.event import EventEnvelope
+from restaurant_contract.event import EVENT_SOURCES, EventEnvelope
 
 SCHEMA_VERSION = "1.0"
 
@@ -62,6 +62,7 @@ class RestaurantEventContract:
             "event_id": event.event_id,
             "event_type": event.event_type,
             "domain": event.domain,
+            "source": event.source,
             "occurred_at": _aware_iso(event.occurred_at, "occurred_at"),
             "run_id": event.run_id,
             "data": data,
@@ -77,6 +78,12 @@ class RestaurantEventContract:
             msg = (
                 "restaurant contract requires domain 'restaurant', "
                 f"got {event.domain!r}"
+            )
+            raise ValueError(msg)
+        if event.source not in EVENT_SOURCES:
+            msg = (
+                "restaurant contract requires source to be one of "
+                f"{sorted(EVENT_SOURCES)}, got {event.source!r}"
             )
             raise ValueError(msg)
         if event.event_type not in _STRING_FIELDS:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -25,6 +25,80 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 class Base(DeclarativeBase):
     pass
+
+
+class AreaRecord(Base):
+    __tablename__ = "areas"
+
+    area_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    region: Mapped[str] = mapped_column(String(100), nullable=False)
+    district: Mapped[str] = mapped_column(String(100), nullable=False)
+    commercial_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    weekday_demand_index: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
+    weekend_demand_index: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
+    lunch_demand_index: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
+    dinner_demand_index: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
+
+
+class StoreRecord(Base):
+    __tablename__ = "stores"
+
+    store_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    area_id: Mapped[str] = mapped_column(
+        ForeignKey("areas.area_id"), nullable=False, index=True
+    )
+    store_size: Mapped[str] = mapped_column(String(30), nullable=False)
+    seat_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    opened_at: Mapped[date] = mapped_column(nullable=False)
+    is_active: Mapped[bool] = mapped_column(nullable=False)
+
+
+class MenuRecord(Base):
+    __tablename__ = "menus"
+
+    menu_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    category: Mapped[str] = mapped_column(String(100), nullable=False)
+
+
+class SupplierRecord(Base):
+    __tablename__ = "suppliers"
+
+    supplier_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+class StoreMenuRecord(Base):
+    __tablename__ = "store_menus"
+
+    store_id: Mapped[str] = mapped_column(
+        ForeignKey("stores.store_id"), primary_key=True
+    )
+    menu_id: Mapped[str] = mapped_column(ForeignKey("menus.menu_id"), primary_key=True)
+    unit_price: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_active: Mapped[bool] = mapped_column(nullable=False)
+
+
+class IngredientRecord(Base):
+    __tablename__ = "ingredients"
+
+    ingredient_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    unit: Mapped[str] = mapped_column(String(30), nullable=False)
+    supplier_id: Mapped[str] = mapped_column(
+        ForeignKey("suppliers.supplier_id"), nullable=False, index=True
+    )
+
+
+class RecipeRecord(Base):
+    __tablename__ = "recipes"
+
+    menu_id: Mapped[str] = mapped_column(ForeignKey("menus.menu_id"), primary_key=True)
+    ingredient_id: Mapped[str] = mapped_column(
+        ForeignKey("ingredients.ingredient_id"), primary_key=True
+    )
+    quantity: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
 
 
 class BootstrapMetadata(Base):
@@ -50,7 +124,9 @@ class StoreOperationalStatusRecord(Base):
         ),
     )
 
-    store_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    store_id: Mapped[str] = mapped_column(
+        ForeignKey("stores.store_id"), primary_key=True
+    )
     status: Mapped[str] = mapped_column(String(30), nullable=False)
     initialized_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -64,8 +140,12 @@ class InventoryRecord(Base):
         CheckConstraint("quantity >= 0", name="ck_inventory_non_negative_quantity"),
     )
 
-    store_id: Mapped[str] = mapped_column(String(100), primary_key=True)
-    ingredient_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    store_id: Mapped[str] = mapped_column(
+        ForeignKey("stores.store_id"), primary_key=True
+    )
+    ingredient_id: Mapped[str] = mapped_column(
+        ForeignKey("ingredients.ingredient_id"), primary_key=True
+    )
     quantity: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
     unit: Mapped[str] = mapped_column(String(30), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -99,8 +179,10 @@ class InventoryMovementRecord(Base):
     movement_id: Mapped[UUID] = mapped_column(
         PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
     )
-    store_id: Mapped[str] = mapped_column(String(100), nullable=False)
-    ingredient_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    store_id: Mapped[str] = mapped_column(ForeignKey("stores.store_id"), nullable=False)
+    ingredient_id: Mapped[str] = mapped_column(
+        ForeignKey("ingredients.ingredient_id"), nullable=False
+    )
     movement_type: Mapped[str] = mapped_column(String(30), nullable=False)
     quantity_delta: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
     unit: Mapped[str] = mapped_column(String(30), nullable=False)
@@ -128,8 +210,12 @@ class InventoryPolicyRecord(Base):
         ),
     )
 
-    store_id: Mapped[str] = mapped_column(String(100), primary_key=True)
-    ingredient_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    store_id: Mapped[str] = mapped_column(
+        ForeignKey("stores.store_id"), primary_key=True
+    )
+    ingredient_id: Mapped[str] = mapped_column(
+        ForeignKey("ingredients.ingredient_id"), primary_key=True
+    )
     reorder_point: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
     target_quantity: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
 
@@ -142,7 +228,9 @@ class OrderRecord(Base):
     )
 
     order_id: Mapped[str] = mapped_column(String(255), primary_key=True)
-    store_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    store_id: Mapped[str] = mapped_column(
+        ForeignKey("stores.store_id"), nullable=False, index=True
+    )
     total_amount: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
@@ -162,7 +250,7 @@ class OrderItemRecord(Base):
         PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
     )
     order_id: Mapped[str] = mapped_column(ForeignKey("orders.order_id"), nullable=False)
-    menu_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    menu_id: Mapped[str] = mapped_column(ForeignKey("menus.menu_id"), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     unit_price: Mapped[int] = mapped_column(Integer, nullable=False)
 
@@ -186,9 +274,15 @@ class PurchaseOrderRecord(Base):
     )
 
     purchase_order_id: Mapped[str] = mapped_column(String(255), primary_key=True)
-    store_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    supplier_id: Mapped[str] = mapped_column(String(100), nullable=False)
-    ingredient_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    store_id: Mapped[str] = mapped_column(
+        ForeignKey("stores.store_id"), nullable=False, index=True
+    )
+    supplier_id: Mapped[str] = mapped_column(
+        ForeignKey("suppliers.supplier_id"), nullable=False
+    )
+    ingredient_id: Mapped[str] = mapped_column(
+        ForeignKey("ingredients.ingredient_id"), nullable=False
+    )
     ordered_quantity: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
     unit: Mapped[str] = mapped_column(String(30), nullable=False)
     ordered_at: Mapped[datetime] = mapped_column(

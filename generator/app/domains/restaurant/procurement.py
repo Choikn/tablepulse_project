@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
 
-from restaurant_contract.event import EventEnvelope
+from restaurant_contract.event import HISTORICAL_GENERATOR_SOURCE, EventEnvelope
 
 from app.domains.restaurant.inventory import InventoryReceipt, InventoryState
 from app.domains.restaurant.models import IngredientUnit, RestaurantMasterData
@@ -256,7 +256,7 @@ class ProcurementProcessor:
             )
             self._pending_orders.remove(order.purchase_order_id)
             event = _inventory_received_event(
-                order, receipt, simulation_time, self._new_id()
+                order, receipt, order.expected_at, self._new_id()
             )
             events.append(event)
         return tuple(events)
@@ -317,6 +317,7 @@ def _purchase_order_event(order: PurchaseOrder, occurred_at: datetime) -> EventE
         event_id=order.purchase_order_id,
         event_type="purchase_order_created",
         domain="restaurant",
+        source=HISTORICAL_GENERATOR_SOURCE,
         occurred_at=occurred_at,
         run_id=order.run_id,
         data={
@@ -343,6 +344,7 @@ def _inventory_received_event(
         event_id=event_id,
         event_type="inventory_received",
         domain="restaurant",
+        source=HISTORICAL_GENERATOR_SOURCE,
         occurred_at=occurred_at,
         run_id=order.run_id,
         data={

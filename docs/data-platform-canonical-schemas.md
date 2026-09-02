@@ -29,10 +29,10 @@ Gold Output Schema       ← Store Manager serving 계약
 | --- | --- |
 | Logical Type | `STRING`, `INTEGER`, `DECIMAL`, `TIMESTAMP`, `BOOLEAN`, `JSON`을 사용한다. 물리 엔진별 type은 여기서 결정하지 않는다. |
 | Key | `event_id`는 Event identity/Dedup key다. Dataset의 business key 또는 row key와 같은 뜻이 아니다. |
-| Time | `occurred_at`은 business event time, `ingested_at`은 Bronze 수신 시각, `processed_at`은 Silver 변환 완료 시각이다. Canonical timestamp는 UTC instant로 저장한다. |
+| Time | `occurred_at`은 Canonical Event의 business event time이다. `ingested_at`은 EventEnvelope field가 아닌 ingestion metadata로, Realtime은 Outbox Worker의 Kinesis publish 시각, Historical은 S3 uploader의 upload 시작 시각이다. `processed_at`은 Silver 변환 완료 시각이다. Canonical timestamp는 UTC instant로 저장한다. |
 | Decimal | Event의 Decimal 문자열은 `DECIMAL`로 파싱한다. binary floating point를 사용하지 않는다. |
-| Historical / Realtime | `source`는 `HISTORICAL` 또는 `REALTIME`인 platform ingestion metadata이고, `run_id`는 EventEnvelope v1 lineage field다. 두 source는 같은 Canonical Schema를 사용한다. |
-| Schema version | Bronze는 원본 `schema_version`을 보존한다. Canonical Schema가 바뀌면 Dataset별 Canonical schema version을 별도로 올린다. 미래 EventEnvelope version은 지원 transformer가 생기기 전에는 reject/replay 대상으로 둔다. |
+| Historical / Realtime | `source`는 EventEnvelope v1의 required logical producer field이며 `historical-generator` 또는 `backend`다. `run_id`는 producer execution/run lineage다. 두 source는 같은 Canonical Schema를 사용한다. |
+| Schema version | 현재 EventEnvelope는 `schema_version="1.0"`이다. Contract freeze 전에는 required field를 포함한 변경을 v1 안에서 정리할 수 있으며, 외부/운영 consumer가 안정화된 뒤 breaking change에는 major version을 올린다. Bronze는 원본 version을 보존하고, 미래 미지원 version은 reject/replay 대상으로 둔다. |
 
 Silver Fact에는 아래 lineage metadata를 공통으로 둘 수 있다. `source`, `run_id`는
 business key를 바꾸지 않으며, replay/debugging을 위한 값이다.
@@ -40,10 +40,10 @@ business key를 바꾸지 않으며, replay/debugging을 위한 값이다.
 | Column | Type | Null | 의미 |
 | --- | --- | --- | --- |
 | `event_id` | STRING | no | source Event identity; Silver Dedup key |
-| `source` | STRING | no | `HISTORICAL` 또는 `REALTIME` ingestion metadata |
+| `source` | STRING | no | `historical-generator` 또는 `backend` logical producer lineage |
 | `run_id` | STRING | no | Event producer run lineage |
 | `event_schema_version` | STRING | no | 입력 EventEnvelope schema version |
-| `ingested_at` | TIMESTAMP | no | Bronze 수신 시각 |
+| `ingested_at` | TIMESTAMP | no | Data Platform ingestion boundary 시각; Canonical EventEnvelope에는 없음 |
 | `processed_at` | TIMESTAMP | no | Canonical transformation 완료 시각 |
 
 `fact_order_item`처럼 한 Event가 여러 행을 만드는 경우에도 `event_id`는 동일하며,
@@ -62,15 +62,17 @@ Bronze는 EventEnvelope v1을 대체하는 새 business schema가 아니다. Raw
 | `schema_version` | STRING | no | Envelope에서 추출 |
 | `domain` | STRING | no | v1 지원 경로에서는 `restaurant` |
 | `occurred_at` | TIMESTAMP | no | timezone-aware Event time |
-| `ingested_at` | TIMESTAMP | no | platform receipt time |
-| `source` | STRING | no | `HISTORICAL` / `REALTIME`; Envelope field 아님 |
+| `ingested_at` | TIMESTAMP | no | platform ingestion boundary time; wire record metadata |
+| `source` | STRING | no | Envelope의 `historical-generator` / `backend` logical producer lineage |
 | `run_id` | STRING | no | Envelope에서 추출 |
 | `raw_event` | JSON | no | lossless normalized EventEnvelope wire document |
 | `raw_payload` | JSON | yes | transport 원문이 `raw_event`와 다를 때 보존 |
 
-`bronze_event_reject`는 `reject_id`, `raw_payload`, `ingested_at`, `source`, nullable
-Event 식별자, `error_type`, `error_reason`, `replay_status`, `replayed_at`을 보존한다.
-Reject는 drop 대상이 아니라 수정 후 재처리할 Raw 입력이다.
+`bronze_event_reject`는 `reject_id`, `raw_payload`, `ingested_at`, nullable canonical
+`source`와 Event 식별자, `error_type`, `error_reason`, `replay_status`, `replayed_at`을
+보존한다. parse 실패처럼 Envelope를 읽을 수 없는 경우 canonical `source`는 null이다.
+Kinesis/Firehose/S3 ingress 정보가 필요하면 다른 ingestion metadata field로 둔다. Reject는
+drop 대상이 아니라 수정 후 재처리할 Raw 입력이다.
 
 ## 4. Silver Fact Schema
 
@@ -207,7 +209,12 @@ replay reproducibility를 위한 식별자이지 과거 reference 상태를 자�
 Gold는 Store Manager API/UI를 위한 materialized output이다. Gold가 PostgreSQL의
 Operational State를 대체하지 않는다는 점을 각 Schema에서 유지한다.
 
-### 현재 계산 가능한 Near-Realtime Gold
+### Realtime Serving Projection과 Authoritative Gold
+
+아래 Dataset의 Schema와 Grain은 Realtime serving projection과 periodic authoritative Gold가
+공유한다. 단 두 저장 결과의 freshness와 recovery 책임은 다르다. Realtime serving은
+Flink가 최근 projection/correction state로 갱신하고, authoritative Gold는 periodic batch가
+Silver Iceberg에서 생성한다. 둘 다 PostgreSQL Operational State를 대체하지 않는다.
 
 | Dataset / Grain | 필수 Column | Validation |
 | --- | --- | --- |
@@ -234,7 +241,8 @@ Operational State를 대체하지 않는다는 점을 각 Schema에서 유지한
 | Silver Dedup | `event_id`가 이미 Canonicalized 되었는지 | duplicate Fact를 만들지 않음; Bronze arrival은 유지 |
 | Silver Fact | row key, type/null, line amount, movement 방향, required nullable reference | invalid input은 Fact로 쓰지 않고 Data Quality/Reject 정책에 따라 조사 |
 | Sequence | normal/gap/out-of-order/stale/`sequence_conflict` | valid Fact는 보존하고 anomaly를 기록; global reorder를 강제하지 않음 |
-| Replay | 같은 Bronze 범위, transformer version, reference snapshot/version | idempotent write로 동일 Canonical 결과를 재생성 |
+| Realtime recovery | checkpoint, Bronze/Flink metadata, settled sequence | checkpoint recovery 후 targeted settlement 또는 영향 partition/window 재처리 |
+| Replay | 같은 Bronze 범위, transformer version, reference snapshot/version | full/period rebuild는 transformation bug, data correction, 장기 rebuild에 사용 |
 
 ### Registry/Catalog 적용 시점
 

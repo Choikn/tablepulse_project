@@ -19,7 +19,12 @@ from backend.app.events import (
     FileEventPublisher,
     InMemoryEventPublisher,
 )
-from backend.app.master_data import BackendMasterData, load_master_data
+from backend.app.master_data import (
+    BackendMasterData,
+    load_master_data,
+    load_master_data_from_postgres,
+    load_supplier_lead_times,
+)
 from backend.app.postgres_mutation_service import PostgresOperationalMutationService
 from backend.app.postgres_read_service import (
     PostgresOperationalReadService,
@@ -32,6 +37,7 @@ from backend.app.state import RuntimeState
 from backend.app.storage import FileRuntimeStore
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session, sessionmaker
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 GENERATOR_ROOT = PROJECT_ROOT / "generator"
@@ -118,13 +124,28 @@ def create_app(
     if effective_settings.bootstrap_mode != "if_empty":
         raise ValueError("BOOTSTRAP_MODE must be 'if_empty'")
     current_time = now or (lambda: datetime.now(effective_settings.timezone))
-    master_data = load_master_data(effective_settings.master_data_dir)
+    postgres_session_factory = None
+    if effective_settings.persistence_backend is PersistenceBackend.POSTGRES:
+        if effective_settings.database_url is None:
+            raise ValueError(
+                "DATABASE_URL is required when PERSISTENCE_BACKEND=postgres"
+            )
+        postgres_session_factory = create_session_factory(
+            effective_settings.database_url
+        )
+        with postgres_session_factory() as session:
+            master_data = load_master_data_from_postgres(
+                session, load_supplier_lead_times(effective_settings.master_data_dir)
+            )
+    else:
+        master_data = load_master_data(effective_settings.master_data_dir)
     runtime = _create_runtime(
         effective_settings,
         master_data,
         current_time,
         publisher,
         id_factory,
+        postgres_session_factory,
     )
     app = FastAPI(title="Restaurant Operational Backend")
     app.state.runtime = runtime
@@ -186,12 +207,15 @@ def _create_runtime(
     current_time: Callable[[], datetime],
     publisher: EventPublisher | None,
     id_factory: Callable[[], str] | None,
+    postgres_session_factory: sessionmaker[Session] | None = None,
 ) -> BackendRuntime:
     if settings.persistence_backend is PersistenceBackend.POSTGRES:
         if settings.database_url is None:
             raise ValueError(
                 "DATABASE_URL is required when PERSISTENCE_BACKEND=postgres"
             )
+        if postgres_session_factory is None:
+            postgres_session_factory = create_session_factory(settings.database_url)
         return BackendRuntime(
             master_data,
             PersistenceBackend.POSTGRES,
@@ -200,7 +224,7 @@ def _create_runtime(
             None,
             PostgresOperationalMutationService(
                 master_data,
-                create_session_factory(settings.database_url),
+                postgres_session_factory,
                 current_time,
                 id_factory,
                 settings.run_id,
@@ -239,8 +263,15 @@ def _file_bootstrap_source(runtime: BackendRuntime) -> str:
 def main() -> None:
     """Run the configured Backend application for local development."""
     import uvicorn
+    from backend.app.logging_utils import uvicorn_kst_log_config
+    from uvicorn.config import LOGGING_CONFIG
 
-    uvicorn.run(create_app(), host="0.0.0.0", port=8000)
+    uvicorn.run(
+        create_app(),
+        host="0.0.0.0",
+        port=8000,
+        log_config=uvicorn_kst_log_config(LOGGING_CONFIG),
+    )
 
 
 if __name__ == "__main__":

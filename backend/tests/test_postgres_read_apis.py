@@ -85,6 +85,27 @@ def test_postgres_inventory_read_and_store_status_mapping(
     assert (inactive.status_code, inactive.json()["code"]) == (409, "STORE_INACTIVE")
 
 
+def test_postgres_runtime_loads_stable_master_from_database(
+    postgres_session_factory, settings, fixed_now, monkeypatch
+) -> None:
+    postgres_settings = _bootstrap_settings(
+        postgres_session_factory, settings, fixed_now
+    )
+
+    def fail_if_seed_master_is_used(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("PostgreSQL runtime must not load Stable Master JSON")
+
+    monkeypatch.setattr(
+        "backend.app.main.load_master_data", fail_if_seed_master_is_used
+    )
+    app = create_app(postgres_settings, lambda: fixed_now)
+    with TestClient(app) as client:
+        response = client.get("/stores/STORE-001/menu-availability")
+
+    assert response.status_code == 200
+
+
 def test_postgres_menu_availability_uses_projection_and_master_catalog(
     postgres_session_factory, settings, fixed_now, tmp_path
 ) -> None:

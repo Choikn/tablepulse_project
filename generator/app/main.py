@@ -33,8 +33,9 @@ def main() -> None:
     if settings.mode is not SimulationMode.REALTIME:
         msg = (
             "MODE=historical is not available through app.main. "
-            "Use the Historical simulator/library flow today; a dedicated "
-            "Historical runner is planned. app.main supports MODE=realtime only."
+            "Use the dedicated Historical runner: "
+            "uv run python -m scripts.run_historical. "
+            "app.main supports MODE=realtime only."
         )
         raise ValueError(msg)
 

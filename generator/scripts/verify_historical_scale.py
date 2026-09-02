@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import random
 import time
 import tracemalloc
 from collections import Counter
@@ -15,6 +14,7 @@ from app.domains.restaurant.generator import RestaurantOrderGenerator
 from app.domains.restaurant.historical import (
     RestaurantHistoricalGenerator,
     create_historical_inventory_state,
+    create_historical_rngs,
 )
 from app.domains.restaurant.inventory import load_initial_inventory
 from app.domains.restaurant.master_data import load_restaurant_master_data
@@ -123,7 +123,7 @@ def _create_simulator(
     inventory, lifecycle = create_historical_inventory_state(
         master_data, load_initial_inventory(seed_dir / "initial_inventory.json")
     )
-    rng = random.Random(seed)
+    rng, traffic_rng, arrival_rng = create_historical_rngs(seed)
     scenario = create_restaurant_scenario("normal")
     area_by_id = {area.area_id: area for area in master_data.areas}
     traffic_by_store = {
@@ -160,6 +160,8 @@ def _create_simulator(
         run_id,
         interval=timedelta(minutes=interval_minutes),
         store_lifecycle=lifecycle,
+        traffic_rng=traffic_rng,
+        arrival_rng=arrival_rng,
     )
 
 

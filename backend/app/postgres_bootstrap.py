@@ -16,6 +16,7 @@ from backend.app.db_models import (
     StoreOperationalStatusRecord,
 )
 from backend.app.master_data import BackendMasterData
+from backend.app.postgres_master_data import bootstrap_postgres_master_data
 from backend.app.snapshot import HistoricalSnapshot
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -36,6 +37,8 @@ def bootstrap_postgres_from_snapshot(
     now: Callable[[], datetime],
 ) -> PostgresBootstrapResult:
     """Initialize once; an existing marker always wins over a new Snapshot."""
+    # Stable Master Data is independent of, and must precede, Snapshot state.
+    bootstrap_postgres_master_data(session, master_data)
     transaction_time = now()
     _validate_snapshot_records(snapshot)
     with session.begin():

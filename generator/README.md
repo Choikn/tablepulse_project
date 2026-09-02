@@ -24,8 +24,12 @@ Transactional Outbox
 Outbox Worker
         ↓
 EventPublisher
-        ↓
-[Data Platform TBD]
+        ↓  Architecture target
+Kinesis
+├── Firehose → S3 Bronze
+└── Managed Flink → DynamoDB Realtime Serving Projection
+
+S3 Bronze → periodic batch → Silver/Gold
 ```
 
 `Realtime Producer`는 Backend의 메뉴 판매 가능 여부를 조회하고 Order API를
@@ -63,6 +67,24 @@ Docker Compose로 PostgreSQL, bootstrap, Backend, Outbox Worker를 실행합니�
 (cd .. && docker compose up --build -d)
 
 curl http://localhost:8000/healthz
+```
+
+위 기본 명령은 `backend/examples/snapshot.json`을 사용합니다. Generator가 만든 특정
+Historical run을 Backend의 초기 운영 상태로 사용하려면 해당 run의 `snapshot.json`을 명시해야
+합니다.
+
+```bash
+(cd .. && \
+  HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
+  docker compose up --build -d)
+```
+
+Snapshot bootstrap은 PostgreSQL의 marker로 한 번만 적용됩니다. 이미 다른 Snapshot으로
+bootstrap한 로컬 Compose DB라면 새 Snapshot을 적용하기 전에 아래 명령으로 volume을 초기화해야
+합니다. 이 명령은 로컬 PostgreSQL 데이터를 삭제합니다.
+
+```bash
+(cd .. && docker compose down -v)
 ```
 
 PostgreSQL E2E 검증은 Order, idempotency replay, Receipt, outbox publish,
@@ -114,9 +136,69 @@ Historical Simulator는 Generator의 핵심 기능입니다. virtual clock을 �
 Event를 streaming 처리하며, 장기 실행에서도 전체 Event를 `list()`로 모으지
 않습니다.
 
-현재 dedicated Historical CLI runner는 없습니다. 따라서
-`MODE=historical uv run python -m app.main`은 실행 방법이 아닙니다. 현재는
-검증 script를 사용합니다.
+Historical Event History와 Final Snapshot을 함께 materialize하려면 dedicated runner를
+사용합니다. Event는 메모리에 모으지 않고 `events.jsonl`로 한 줄씩 기록하며, Event
+stream이 정상 종료된 경우에만 같은 run의 `snapshot.json`을 생성합니다.
+
+```bash
+uv run python -m scripts.run_historical
+```
+
+기본 출력은 다음과 같습니다. `run_id`를 지정하면 재현/추적하기 쉬우며, 같은
+`run_id` 출력 경로가 이미 있으면 기존 결과에 append하지 않고 실패합니다.
+
+```text
+output/historical/<run_id>/
+├── events.jsonl
+└── snapshot.json
+```
+
+기간, seed, scenario, seed directory, output 경로를 명시할 수 있습니다.
+
+```bash
+uv run python -m scripts.run_historical \
+  --run-id historical-20260902-110000 \
+  --seed-dir /tmp/restaurant-seeds-100 \
+  --start-at 2026-01-01T00:00:00+09:00 \
+  --days 30 \
+  --interval-minutes 5 \
+  --scenario normal \
+  --output-dir output/historical
+```
+
+`events.jsonl`은 향후 Historical Bronze bulk upload의 원본이고, `snapshot.json`은
+동일 Historical Run 종료 시점의 Backend bootstrap 입력이다. Snapshot은 Event History를
+포함하지 않는다. `MODE=historical uv run python -m app.main`은 실행 방법이 아니며,
+`app.main`은 Realtime Producer entry point로 유지한다.
+
+완료된 Historical run은 별도 publish script로 S3에 올린다. `.incomplete` directory는
+publish할 수 없다. 로컬 `events.jsonl`은 producer-owned Canonical Event 원본으로
+그대로 유지하며, uploader는 업로드용 임시 JSONL을 한 줄씩 만들어 모든 record에 같은
+UTC `ingested_at`을 추가한 뒤 S3 Bronze object 하나로 업로드한다. `snapshot.json`은
+변환하지 않고 별도 bootstrap object로 업로드한다.
+
+```bash
+uv run python -m scripts.upload_historical_run \
+  --run-id historical-20260902-110000 \
+  --bucket <bronze-bucket-name>
+```
+
+현재 Terraform에는 Bronze/bootstrap prefix가 아직 provision되지 않았으므로 script는 다음
+run-scoped layout을 사용한다.
+
+```text
+s3://<bucket>/bronze/historical/<run_id>/events.jsonl
+s3://<bucket>/bootstrap/historical/<run_id>/snapshot.json
+s3://<bucket>/historical/<run_id>/_SUCCESS
+```
+
+`events.jsonl`은 S3 Bronze Event History의 입력이다. S3에 저장되는 Historical Event에는
+uploader가 생성한 `ingested_at`이 있으며, 이는 Historical Event 발생 시각(`occurred_at`)이
+아니라 Data Platform ingestion boundary를 통과한 시각이다. `snapshot.json`은 Event가 아니라
+Backend PostgreSQL bootstrap artifact이며 Event prefix에 섞지 않는다. 두 artifact upload가
+모두 성공한 뒤에만 `_SUCCESS`를 만든다. 이미 `_SUCCESS`가 있는 같은 `run_id`는 overwrite하지
+않는다. AWS credential과 region은 boto3 default credential chain을 따르며, 필요하면
+`--region`을 지정할 수 있다.
 
 ```bash
 uv run python -m scripts.verify_historical_long_run --months 12
@@ -189,8 +271,14 @@ data
 JSON은 디버깅과 local inspection용 기본 형식입니다. Avro는 local `.avsc`와
 schemaless encoding을 사용하므로 consumer가 `domain + event_type`으로 schema를
 선택해야 합니다. `Decimal`은 JSON/Avro 모두 precision 손실 없이 canonical
-string으로 표현합니다. `schema_version`은 현재 `1.0`이며, 호환 가능한 optional
-field 추가는 `1.x`, required field/type/의미 변경은 `2.0`으로 관리합니다.
+string으로 표현합니다. `schema_version`은 현재 `1.0`입니다. Contract freeze 전의
+개발 단계에서는 required `source` 같은 schema 변경도 v1 안에서 적용합니다. 외부/운영
+consumer와 Contract가 안정화된 뒤 breaking change가 발생하면 major version을 올립니다.
+
+`source`는 Canonical Event를 최초 생성한 logical producer입니다. Historical Generator가
+만든 모든 Event에는 `source="historical-generator"`이 들어가며, Realtime Backend Event는
+`source="backend"`를 사용합니다. Kinesis, Firehose, S3는 transport/storage component이므로
+`source` 값이 아닙니다.
 
 ## Scenario와 Corruption
 
@@ -221,16 +309,24 @@ Client
 → Transactional Outbox
 → Outbox Worker
 → EventPublisher
-→ [Data Platform TBD]
+→ Kinesis
+  ├→ Firehose → S3 Bronze
+  └→ Managed Flink → DynamoDB Realtime Serving Projection
+
+S3 Bronze
+→ periodic batch → Silver Iceberg → Gold Iceberg
 ```
 
-EventPublisher 이후의 데이터 플랫폼 아키텍처는 아직 확정되지 않았습니다.
-Kinesis, Firehose, Flink, S3, Iceberg, Glue 등의 후속 데이터 플랫폼 기술과
-구현 순서는 아직 결정되지 않았으며 PLAN.md에서 관리합니다.
+현재 Architecture는 lightweight Realtime Projection, immutable Bronze, periodic batch
+Silver/Gold, targeted settlement를 사용합니다. Generator의 Historical `events.jsonl`은
+S3 Bronze bulk input이고 `snapshot.json`은 Backend bootstrap input입니다. Historical Event
+전체를 PostgreSQL에 replay하여 bootstrap하지 않습니다. 자세한 기술 결정과 구현 상태는
+[`../docs/data-platform-architecture-evaluation.md`](../docs/data-platform-architecture-evaluation.md)를
+따릅니다.
 
 Generator의 Kinesis Writer utility는 Realtime Producer 경로에서 사용되지
-않습니다. Backend EventPublisher 이후 transport가 Kinesis로 결정되었다는 의미도
-아닙니다.
+않습니다. Backend의 Outbox Worker/EventPublisher가 Kinesis transport 경계를 담당하며,
+해당 infrastructure와 stream job은 아직 별도 구현 작업입니다.
 
 ## 재현성
 

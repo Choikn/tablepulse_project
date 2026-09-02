@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, timedelta
 from threading import Barrier
 
 import pytest
@@ -71,6 +71,10 @@ def test_outbox_worker_retry_keeps_event_identity_and_uses_backoff(
 
     assert (retry.claimed, retry.published, retry.failed) == (1, 1, 0)
     assert [published.event_id for published in publisher.events] == [event.event_id]
+    assert publisher.ingested_at_attempts == [
+        fixed_now,
+        fixed_now + timedelta(seconds=1),
+    ]
     retried_row = _outbox_row(postgres_session_factory, event.event_id)
     assert retried_row.published_at == fixed_now + timedelta(seconds=1)
     assert retried_row.attempt_count == 1
@@ -224,6 +228,17 @@ def test_outbox_worker_file_publisher_writes_canonical_jsonl(
     assert (result.claimed, result.published, result.failed) == (1, 1, 0)
     documents = [json.loads(line) for line in output.read_text().splitlines()]
     assert [document["event_id"] for document in documents] == [event.event_id]
+    assert [document["source"] for document in documents] == ["backend"]
+    assert [document["occurred_at"] for document in documents] == [
+        fixed_now.isoformat()
+    ]
+    assert [document["ingested_at"] for document in documents] == [
+        fixed_now.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    ]
+    assert (
+        "ingested_at"
+        not in _outbox_row(postgres_session_factory, event.event_id).payload
+    )
 
 
 def _worker(postgres_session_factory, publisher, now, worker_id: str) -> OutboxWorker:
@@ -246,14 +261,13 @@ def _insert_pending_order_event(
         f"event-{occurred_at.timestamp()}-{id(payload)}",
         "order_created",
         "restaurant",
+        "backend",
         occurred_at,
         "backend-test",
         {
             "order_id": "ORDER-001",
             "store_id": "STORE-001",
-            "items": [
-                {"menu_id": "MENU-001", "quantity": 1, "unit_price": 9000}
-            ],
+            "items": [{"menu_id": "MENU-001", "quantity": 1, "unit_price": 9000}],
             "total_amount": 9000,
         },
     )
@@ -288,8 +302,15 @@ class _FailOncePublisher:
     def __init__(self) -> None:
         self._failed = False
         self.events: list[EventEnvelope] = []
+        self.ingested_at_attempts = []
 
-    def publish(self, events: tuple[EventEnvelope, ...]) -> None:
+    def publish(
+        self,
+        events: tuple[EventEnvelope, ...],
+        *,
+        ingested_at=None,
+    ) -> None:
+        self.ingested_at_attempts.append(ingested_at)
         if not self._failed:
             self._failed = True
             raise OSError("first publish fails")
