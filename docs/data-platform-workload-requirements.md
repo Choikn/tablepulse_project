@@ -6,6 +6,8 @@
 
 PostgreSQL은 계속 Operational Current Truth다.
 
+Linear/GitHub Issue는 구현 목표와 acceptance criteria를 추적하고, workload 자체의 기술 계약은 이 문서가 Source of Truth다.
+
 상태 표기:
 
 * **CONFIRMED** — 현재 설계로 확정
@@ -28,7 +30,6 @@ PostgreSQL은 계속 Operational Current Truth다.
 | Hybrid Decision | CONFIRMED | Realtime + Gold baseline + Operational reference 조합 |
 | Cold Start | CONFIRMED | STORE → AREA → COHORT → REALTIME_ONLY |
 | Batch cadence | CONFIRMED | 하루 1~2회 정식 Silver/Gold/settlement |
-| 6개월 Historical | MEASURED | 12,897 events, 2,190 orders, 10,617 consumption, PO/receipt 각 45 |
 | Production SLA | UNKNOWN | 실제 매장 수/traffic/concurrency 미정 |
 
 ## 3. Dataset Requirement Matrix
@@ -139,37 +140,18 @@ seat_count_bucket
 
 ## 7. Cold Start Workload
 
-Baseline Resolver는 조회/Decision 계산 시 다음 우선순위를 적용한다.
+정확한 fallback/threshold contract는 `data-product-serving-contract.md`가 Source of Truth다. 이 문서는 workload 관점에서 baseline 후보와 quality metadata가 조회 가능해야 한다는 요구를 정의한다.
+
+요구:
 
 ```text
-STORE
- ↓ insufficient
-AREA
- ↓ insufficient
-COHORT
- ↓ unavailable
-REALTIME_ONLY
-```
-
-Store baseline 충분성은 다음 config를 사용한다.
-
-```text
-MIN_STORE_HISTORY_DAYS
-MIN_STORE_OBSERVATIONS
-```
-
-정확한 threshold 값은 운영/실험으로 조정하므로 schema에 고정하지 않는다.
-
-개장 직후 recent signal도 부족하면 Area/Cohort baseline만으로 initial forecast가 가능해야 한다. 이후 realtime observation이 쌓이면 blend하고, store history가 충분해지면 Store baseline으로 전환한다.
-
-Cold Start 결과는 최소 다음 provenance를 노출할 수 있어야 한다.
-
-```text
-baseline_source
+STORE / AREA / COHORT baseline candidate lookup
 baseline_sample_days
 baseline_observation_count
 baseline_updated_at
 ```
+
+개장 직후 recent signal이 부족해도 Area/Cohort historical context를 사용할 수 있어야 한다.
 
 ## 8. Hybrid Decision Workload
 
@@ -183,41 +165,9 @@ Flink Primitive
 Decision Service
 ```
 
-### Forecast
+Decision 계산 공식/상태값은 `data-product-serving-contract.md`를 따른다.
 
-MVP:
-
-```text
-forecast_rate
-= α * recent_rate
-+ (1-α) * resolved_baseline_rate
-```
-
-Cold Start `REALTIME_ONLY`에서는 recent rate만 사용한다.
-
-recent와 baseline 모두 부족하면 억지 숫자를 만들지 않고 `UNKNOWN`을 허용한다.
-
-### Stockout Risk
-
-Input:
-
-* current quantity
-* forecast consumption rate
-* expected depletion
-* supplier lead time
-* safety buffer
-
-Risk freshness는 latest realtime primitive freshness를 따라야 한다.
-
-### Reorder Recommendation
-
-Input:
-
-* current quantity
-* forecast demand
-* supplier lead time
-* reorder/safety policy
-* outstanding incoming purchase order quantity
+Risk freshness는 latest realtime primitive freshness를 따라야 하며, Recommendation은 current quantity, forecast demand, supplier lead time, policy, outstanding incoming quantity를 조합할 수 있어야 한다.
 
 Recommendation은 자동 PO가 아니다.
 
@@ -269,8 +219,6 @@ forecast_model_version
 algorithm_version
 ```
 
-Baseline Blend → Linear Regression → future model로 교체해도 downstream contract는 유지한다.
-
 ## 11. Observability / Data Quality Workload
 
 Business Data와 Operations Data를 분리한다.
@@ -294,15 +242,7 @@ batch processing run
 replay success/failure
 ```
 
-Cold Start/Forecast도 traceability를 위해 다음을 추적할 수 있어야 한다.
-
-```text
-baseline_source
-baseline_updated_at
-forecast_method/model version
-algorithm_version
-input realtime updated_at
-```
+Cold Start/Forecast도 traceability를 위해 baseline/model/input freshness lineage를 추적할 수 있어야 한다.
 
 ## 12. Replay / Recovery Requirements
 
@@ -333,7 +273,7 @@ Checkpoint Recovery
 - **R5:** Bronze→Silver→Gold rebuild.
 - **R6:** Flink realtime primitive와 Batch baseline 책임 분리.
 - **R7:** Hybrid Decision이 최신 realtime state를 반영.
-- **R8:** Cold Start STORE→AREA→COHORT→REALTIME_ONLY fallback.
+- **R8:** Cold Start fallback 지원.
 - **R9:** baseline provenance/sample quality 기록.
 - **R10:** HQ aggregate 확장 가능.
 - **R11:** Forecast Provider/model lineage 분리.
@@ -349,7 +289,7 @@ Checkpoint Recovery
 * late-event 허용 범위
 * `MIN_STORE_HISTORY_DAYS`
 * `MIN_STORE_OBSERVATIONS`
-* baseline blend `α`
+* baseline blend `alpha`
 * safety buffer
 * store_size/seat_count bucket 경계
 * Forecast horizon
