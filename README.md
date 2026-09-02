@@ -129,6 +129,8 @@ Linear는 다음을 관리합니다.
 
 Linear Issue에는 상세 기술 계약을 반복해서 복사하지 않고 가능한 경우 위 Git technical document를 참조합니다.
 
+GitHub Issue는 코드/PR 추적을 위한 mirror 역할로 사용하며, 상세 기술 계약의 별도 Source of Truth로 만들지 않습니다.
+
 작업 흐름은 다음을 기본으로 합니다.
 
 ```text
@@ -136,7 +138,9 @@ Linear Issue 선택
         ↓
 Git Technical Contract 확인
         ↓
-Code / Test
+GitHub Issue / Branch
+        ↓
+Code + Test
         ↓
 Pull Request
         ↓
