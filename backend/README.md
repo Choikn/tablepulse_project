@@ -309,3 +309,6 @@ EventPublisher 이후 기술과 구현 순서는 아직 확정되지 않았습�
 - [전체 프로젝트 README](../README.md)
 - [PLAN.md](../PLAN.md): 현재 상태와 다음 Architecture Design
 - [AGENTS.md](../AGENTS.md): 개발 및 architecture invariant
+
+
+<!-- TRE-33: backend-test CI job 동작 확인용 trivial 변경 -->

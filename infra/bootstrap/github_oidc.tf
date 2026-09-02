@@ -27,14 +27,27 @@ variable "github_repo" {
   default     = "tablepulse"
 }
 
-data "tls_certificate" "github_actions" {
-  url = "https://token.actions.githubusercontent.com/.well-known/openid-configuration"
+# 2026-07-15 이후 생성/변경된 리포지토리는 GitHub가 OIDC sub claim에
+# 이름이 아닌 불변 ID(owner_id/repo_id)를 포함시켜 발급한다
+# (리포/조직명이 재사용돼도 예전 이름으로 토큰이 위조되지 않도록 하는 보안 강화).
+# `gh api repos/${github_org}/${github_repo} --jq "{repo_id: .id, owner_id: .owner.id}"` 로 조회.
+variable "github_org_id" {
+  description = "GitHub organization의 불변 숫자 ID (OIDC sub claim 검증용)"
+  type        = string
+  default     = "310942235"
 }
 
+variable "github_repo_id" {
+  description = "GitHub repository의 불변 숫자 ID (OIDC sub claim 검증용)"
+  type        = string
+  default     = "1349404686"
+}
+
+# AWS는 더 이상 thumbprint로 IdP 인증서를 검증하지 않고 자체 신뢰 CA 목록으로 검증한다.
+# thumbprint_list는 (Terraform AWS Provider >= 5.81) 생략 가능하다.
 resource "aws_iam_openid_connect_provider" "github_actions" {
-  url             = "https://token.actions.githubusercontent.com"
-  client_id_list  = ["sts.amazonaws.com"]
-  thumbprint_list = [data.tls_certificate.github_actions.certificates[0].sha1_fingerprint]
+  url            = "https://token.actions.githubusercontent.com"
+  client_id_list = ["sts.amazonaws.com"]
 }
 
 # main으로 향하는 Pull Request에서 실행되는 workflow만 이 Role을 맡을 수 있다.
@@ -58,7 +71,7 @@ data "aws_iam_policy_document" "github_actions_trust" {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
-        "repo:${var.github_org}/${var.github_repo}:pull_request",
+        "repo:${var.github_org}@${var.github_org_id}/${var.github_repo}@${var.github_repo_id}:pull_request",
       ]
     }
   }

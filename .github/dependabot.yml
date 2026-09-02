@@ -1,0 +1,17 @@
+version: 2
+updates:
+  # GitHub Actions 워크플로우(.github/workflows/*.yml)가 사용하는 action들의
+  # 새 버전을 주기적으로 확인해 자동으로 PR을 열어준다.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    labels:
+      - "dependencies"
+      - "github-actions"
+    commit-message:
+      prefix: "chore"

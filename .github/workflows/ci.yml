@@ -2,14 +2,16 @@ name: CI
 
 on:
   pull_request:
+  push:
     branches: [main]
-
+  
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
   contents: read
+  pull-requests: read
   id-token: write
 
 env:
@@ -22,22 +24,18 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
-      generator: ${{ steps.filter.outputs.generator }}
       foundation: ${{ steps.filter.outputs.foundation }}
       realtime: ${{ steps.filter.outputs.realtime }}
       application-batch: ${{ steps.filter.outputs.application-batch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3.0.3
         id: filter
         with:
           filters: |
             backend:
               - 'backend/**'
-              - 'contracts/**'
-            generator:
-              - 'generator/**'
               - 'contracts/**'
             foundation:
               - 'infra/stacks/foundation/**'
@@ -71,9 +69,9 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql+psycopg://restaurant:restaurant@localhost:5432/generator_d7a_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: astral-sh/setup-uv@v3
+      - uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39 # v3 (latest v3.x)
         with:
           version: "latest"
 
@@ -89,30 +87,6 @@ jobs:
         working-directory: backend
         run: uv run pytest -v
 
-  generator-test:
-    name: Generator · test / lint
-    needs: changes
-    if: needs.changes.outputs.generator == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: astral-sh/setup-uv@v3
-        with:
-          version: "latest"
-
-      - name: Install dependencies
-        working-directory: generator
-        run: uv sync --dev
-
-      - name: Ruff lint
-        working-directory: generator
-        run: uv run ruff check .
-
-      - name: Pytest
-        working-directory: generator
-        run: uv run pytest -v
-
   terraform:
     name: Terraform · ${{ matrix.stack }}
     needs: changes
@@ -126,7 +100,7 @@ jobs:
       matrix:
         stack: [foundation, realtime, application-batch]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Resolve whether this stack changed
         id: gate
@@ -138,7 +112,7 @@ jobs:
           esac
           echo "run=$changed" >> "$GITHUB_OUTPUT"
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         if: steps.gate.outputs.run == 'true'
         with:
           terraform_version: ${{ env.TF_VERSION }}
@@ -147,7 +121,7 @@ jobs:
       # PR CI는 장기 Access Key 대신 GitHub OIDC로 발급받은 임시 자격증명만 사용한다.
       # AWS_CI_ROLE_ARN은 infra/bootstrap의 github_oidc.tf로 생성된 Role ARN을
       # 리포지토리 Settings > Secrets and variables > Actions > Variables 에 등록해야 한다.
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         if: steps.gate.outputs.run == 'true'
         with:
           role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
