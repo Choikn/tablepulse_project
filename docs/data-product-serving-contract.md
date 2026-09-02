@@ -21,6 +21,8 @@ Reorder Recommendation
 
 Flink는 realtime primitive와 correctness state를 유지하고, Batch는 historical baseline과 analytical data를 만든다. 최종 사용자용 risk/recommendation을 Batch 실행 시점 값으로 고정하지 않는다.
 
+Linear/GitHub Issue는 구현 목표·의존성·Acceptance Criteria를 추적한다. Forecast/Cold Start/Risk/Recommendation의 상세 기술 계약은 이 문서가 Source of Truth다.
+
 ## 2. 입력 계약
 
 ### 2.1 Realtime Primitive
