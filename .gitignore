@@ -54,16 +54,12 @@ backend/data/events.jsonl
 crash.log
 crash.*.log
 
-# Terraform variable files containing local/secrets
-*.tfvars
-*.tfvars.json
+# Terraform local backend config
+**/backend.hcl
 
-# Local override
-override.tf
-override.tf.json
-*_override.tf
-*_override.tf.json
+# Terraform working directory
+**/.terraform/*
 
-# Terraform CLI
-.terraformrc
-terraform.rc
+# Terraform state
+*.tfstate
+*.tfstate.*
