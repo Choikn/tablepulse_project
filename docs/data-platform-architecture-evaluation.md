@@ -1,211 +1,221 @@
 # TABLEPULSE Data Platform Architecture Decision and Evaluation
 
-## 1. 목적과 문서 역할
+## 1. 문서 역할
 
-이 문서는 현재 선택한 Data Platform Architecture, 선택 근거, 대안과 trade-off를
-기록한다. 논리적 책임·Grain·Dedup·Sequence는
-[Logical Model](data-platform-logical-model.md), Column/validation은
-[Canonical Schemas](data-platform-canonical-schemas.md), storage/partition/key는
-[Storage Layout](data-platform-storage-layout.md), workload는
-[Workload Requirements](data-platform-workload-requirements.md)가 Source of Truth다.
+이 문서는 **왜 현재 Architecture를 선택했는가**를 기록한다. 상세 Event/Fact/State/Decision 구현은 `docs/data-processing/01~05`가 Source of Truth다.
 
-Git `docs/`는 코드와 함께 version control하는 technical Source of Truth다. Linear는
-WHY, roadmap, issue tracking, 팀 실행 순서를 관리한다. GitHub Issue는 PR/code 작업을 추적하는
-mirror이며 상세 기술 계약을 별도로 복제하지 않는다. 따라서 이 문서는 Linear 실행 계획이나
-Issue description을 복제하지 않고 requirement에서 Architecture capability와 기술 선택으로
-이어지는 근거를 관리한다.
-
-## 2. 현재 결정 상태
-
-### DECIDED — Architecture target
+## 2. 현재 Target Architecture
 
 ```text
-Historical Event History ────────────────────────────────┐
-                                                        ▼
-                                              S3 Bronze (raw, immutable)
+Historical Generator
+  ├─ events.jsonl ─────────────────────────────→ S3 Bronze
+  └─ snapshot.json ────────────────────────────→ PostgreSQL Bootstrap
 
 Realtime Backend
   PostgreSQL Operational Source of Truth
         ↓ same DB transaction
-  Transactional Outbox JSONB EventEnvelope
-        ↓ Outbox Worker / Event Publisher
-  Kinesis
-     ├── Firehose → S3 Bronze
-     └── Managed Flink → DynamoDB Realtime Serving Projection
-
-S3 Bronze
-  └── Athena / periodic batch transform → Silver Iceberg → Gold Iceberg
-
-closed 5-minute ingest window + grace
-  └── Bronze/Flink metadata comparison → Targeted Settlement
+  Transactional Outbox
+        ↓
+  Event Publisher
+        ↓
+  Realtime Kinesis
+     ├─→ Firehose → S3 Bronze
+     └─→ Managed Flink ───────────────────────────┐
+                                                  │
+PostgreSQL Inventory                             │
+      ↓ every 5 minutes                          │
+Reconciliation Job                               │
+      ↓                                          │
+Settlement Kinesis ──────────────────────────────┤
+                                                  ↓
+                                      DynamoDB Realtime State
+                                                  │
+S3 Bronze → Silver Facts → Gold Baselines ───────┤
+PostgreSQL Current Operational Data ─────────────┤
+                                                  ↓
+                                         Decision Service
 ```
 
-이 Architecture의 핵심은 **lightweight Realtime Projection + immutable Bronze + periodic
-batch Silver/Gold + targeted settlement**다. Realtime과 batch가 동일 결과를 독립적으로
-두 벌 계산하는 Classical Lambda Architecture는 아니다.
-
-| Component | 책임 | 상태 |
-| --- | --- | --- |
-| PostgreSQL | 현재 운영 상태의 Source of Truth, Order/Inventory/PO transaction, Outbox | 구현됨 |
-| Transactional Outbox | commit된 Canonical EventEnvelope JSONB 보존, at-least-once delivery | 구현됨 |
-| Kinesis | Realtime Event transport, partition/lag boundary | 구현됨/검증 진행 |
-| Firehose → S3 Bronze | Realtime raw arrival 장기 보존 | 구현됨/검증 진행 |
-| Historical JSONL → S3 Bronze | Historical Event History bulk input; uploader가 ingestion metadata 추가 | local runner 구현됨; S3 uploader 검증 진행 |
-| Managed Flink | realtime serving projection, correction state, Dedup/Sequence/window metadata | Architecture 결정됨; job 구현 진행 대상 |
-| DynamoDB | 최신 Store Manager serving projection | Architecture 결정됨; projection/API 구현 진행 대상 |
-| Athena batch transform | Bronze 기반 periodic analytical transformation | Architecture 결정됨; smoke/정식 batch 구현 진행 대상 |
-| Silver/Gold Iceberg | periodic authoritative Canonical Fact/Gold history | Architecture 결정됨; batch/table 구현 진행 대상 |
-| 5-minute reconciliation | Bronze와 Flink processing metadata 비교, targeted settlement trigger | Architecture 결정됨; job 구현 진행 대상 |
-
-“결정됨”은 architecture decision이며 배포 완료와 동일한 의미가 아니다.
-
-## 3. 책임 경계와 정상 경로
+핵심은 다음 네 가지다.
 
 ```text
-Backend transaction
-  → outbox_events.payload (source="backend" 포함)
-  → Outbox Worker rehydrate
-  → Kinesis publish record + `ingested_at`
-  ├→ Firehose / S3 Bronze: raw received history
-  └→ Flink / DynamoDB: current serving projection
-
-Historical Generator
-  → events.jsonl (source="historical-generator")
-  → Historical uploader + `ingested_at`
-  → S3 Bronze bulk upload
-
-S3 Bronze
-  → Athena / periodic batch transform
-  → Silver Iceberg Canonical Facts
-  → Gold Iceberg historical baseline / analytical outputs
+1. PostgreSQL = Operational Truth
+2. Bronze = Immutable Event History
+3. Flink = Realtime State의 단일 처리 주체
+4. Decision = Realtime + Gold + Current Operational Data 결합
 ```
 
-- PostgreSQL은 current operational truth다. Silver observation, DynamoDB projection, Gold analytical result는 운영 DB를 대체하지 않는다.
-- Bronze는 duplicate와 out-of-order arrival을 그대로 보존하는 공식 analytical replay source다. Bronze에서는 Dedup, reorder, join, business correction을 하지 않는다.
-- Flink는 전체 Silver history를 저장하지 않는다. 최근 serving projection과 correction state, event-level Dedup, per-stream Sequence/window metadata를 관리한다.
-- periodic batch가 Silver/Gold authoritative analytical history를 만든다.
-- 최종 Forecast/Risk/Recommendation은 Gold에 고정하지 않고 Decision Layer가 realtime primitive + baseline + Operational Reference를 결합한다.
-- `ingested_at`은 Canonical EventEnvelope field가 아니다. Realtime은 Outbox Worker가 Kinesis publish 직전에 한 번 설정하고, Historical은 S3 uploader가 local JSONL을 Bronze upload artifact로 streaming 변환할 때 설정한다. Firehose/Flink는 이를 다시 만들지 않는다.
+## 3. Component Responsibility
 
-## 4. Event, lineage, ordering
-
-shared package `contracts/restaurant-contract`가 Canonical Event Contract의 Source of Truth다.
-현재 모든 Event Type(`order_created`, `inventory_consumed`, `purchase_order_created`,
-`inventory_received`)은 다음 required Envelope field를 사용한다.
-
-```text
-schema_version, event_id, event_type, domain,
-source, occurred_at, run_id, data
-```
-
-- 현재 `schema_version`은 `"1.0"`이다.
-- `source`는 Canonical business Event를 처음 만든 logical producer이며 `historical-generator` 또는 `backend`다.
-- Kinesis, Firehose, S3, Flink는 `source`가 아니라 transport/processing/storage metadata다.
-- `event_id`는 at-least-once delivery의 duplicate identity다.
-- `inventory_sequence`는 `(store_id, ingredient_id)` mutation order,
-  `purchase_order_sequence`는 `purchase_order_id` lifecycle order다.
-- Global ordering은 요구하지 않는다.
-
-Historical Event History와 Final Operational Snapshot은 분리한다. History는 Bronze/replay 입력이고 Snapshot은 PostgreSQL bootstrap 입력이다. Historical Event 전체를 PostgreSQL에 replay해 bootstrap하지 않는다.
-
-## 5. Realtime, batch, reconciliation, recovery
-
-### Realtime serving
-
-Flink/DynamoDB projection은 초/분 단위 최신 primitive를 제공한다. 정확한 Production SLA는 운영 환경이 확정되기 전까지 config/measurement 대상으로 둔다.
-
-### Authoritative batch
-
-Silver Iceberg와 Gold Iceberg는 S3 Bronze를 입력으로 Athena/periodic batch transform에서 생성한다. 현재 목표 cadence는 하루 1~2회다. 5-minute은 Silver/Gold 생성 주기가 아니다.
-
-### 5-minute reconciliation과 settlement
-
-5-minute은 closed ingest window + grace 뒤의 correctness 검증 실행 경계다.
-
-```text
-Bronze: raw_record_count
-Flink: input_record_count + processing accounting
-Sequence: cumulative last_contiguous_sequence / unresolved gap state
-```
-
-Realtime serving state는 개념적으로 다음과 같다.
-
-```text
-Current State = Settled Base + cutoff 이후 Live Delta
-```
-
-cutoff는 window timestamp가 아니라 inventory business stream의 `settled_sequence`다.
-
-Recovery 우선순위:
-
-```text
-Checkpoint Recovery
-→ Targeted Settlement
-→ Partition / Window Reprocess
-→ Full Replay / Rebuild
-```
-
-## 6. Requirement traceability
-
-| Requirement | Selected capability | 선택 근거 |
-| --- | --- | --- |
-| Raw/Reject 보존과 long replay | Firehose/Historical bulk → immutable S3 Bronze | at-least-once, duplicate, out-of-order 수신 사실 보존 |
-| `event_id` Dedup | Flink state + batch idempotent transformation | Realtime duplicate와 replay duplicate를 분리 처리 |
-| Sequence validation | keyed Flink state + batch validation | inventory/PO의 normal, gap, stale, conflict 관측 |
-| Event-time window/late correction | Flink realtime metadata/projection + batch recomputation | 최근 sales/consumption serving과 authoritative recompute 분리 |
-| Analytical rebuild | Bronze → Athena batch transform → Silver/Gold Iceberg | transport retention에 장기 복구를 의존하지 않음 |
-| Interactive latest lookup | DynamoDB serving projection | analytical scan과 Store Manager serving 분리 |
-| Historical scan/table history | Iceberg Silver/Gold | period/full rebuild와 long-range analysis |
-| Current decision | Decision Service | realtime primitive + historical baseline + Operational Reference 결합 |
-| Observability | transport/Flink/Bronze/batch metadata와 anomaly | latency, freshness, duplicate/reject, gap, recovery 조사 |
-
-## 7. Decision history — alternatives considered
-
-### Candidate A — Bronze-first micro-batch + materialized Gold
-
-현재 측정된 Historical 규모만 처리한다면 가장 단순한 대안이었다. Bronze replay와 batch rebuild는 단순하지만 continuous keyed state, backpressure, checkpoint recovery, late Event correction을 production-like하게 실습하기에는 약하다.
-
-### Candidate B — durable stream + stateful processing + Bronze replay
-
-현재 선택한 pattern이다. Kinesis/Flink는 데이터량만으로 필수라고 판단한 것이 아니라 event-time window, per-stream state, duplicate/out-of-order/late Event, checkpoint/recovery, lag/backpressure라는 요구와 운영/장애복구 학습 목표를 함께 만족하기 위해 선택했다.
-
-### Not selected / deferred
-
-| 항목 | 상태 | 이유 |
-| --- | --- | --- |
-| Kafka | Not selected | 현재 managed transport는 Kinesis로 결정됨 |
-| self-managed Flink | Not selected | Managed Flink를 선택해 cluster 운영 범위를 줄임 |
-| Athena/Trino serving | Not selected | Store Manager latest lookup 기본 serving path가 아님 |
-| dbt | Deferred | batch semantic transform/test 요구가 커질 때 재평가 |
-| 별도 Redis/OpenSearch serving | Deferred | DynamoDB projection으로 latest lookup을 우선 충족 |
-
-## 8. Scale and failure evaluation
-
-현재 Historical 측정값은 Production capacity requirement가 아니라 개발/실험 baseline이다. Production store count, peak throughput, manager concurrency, exact SLA/retention은 별도 측정으로 확정한다.
-
-| 관점 | Selected Architecture의 대응 |
+| Component | 책임 |
 | --- | --- |
-| Partition/parallelism | Kinesis partition과 Flink keyed state; hot stream skew 관측 |
-| Backpressure/lag | transport lag, Flink processing/backpressure, Bronze freshness 탐지 |
-| State/recovery | checkpoint recovery 후 sequence/duplicate metadata와 settlement 검증 |
-| Replay throughput | Bronze 직접 period/full scan; transport retention과 독립 |
-| Storage growth | immutable Bronze, columnar Iceberg tables |
-| Serving scaling | DynamoDB latest projection; access pattern/capacity는 실제 부하로 조정 |
+| PostgreSQL | Order/Inventory/PO/Master의 Operational Current Truth |
+| Transactional Outbox | DB transaction과 Event 발행의 원자적 경계 |
+| Realtime Kinesis | Business Event transport |
+| Firehose | Realtime Event를 S3 Bronze로 전달 |
+| S3 Bronze | Event History / Replay Source |
+| Silver | Canonical Atomic Business Facts |
+| Reference Snapshot | Historical Batch용 Master Data 복제본 |
+| Gold | Historical Baseline / Historical Analytics |
+| Managed Flink | Live Event + Settlement를 결합한 Realtime State |
+| Settlement Kinesis | 5분 Reconciliation 결과 전달 |
+| DynamoDB | 재생성 가능한 Current Read Model |
+| Decision Service | Forecast / Risk / Recommendation |
 
-## 9. OPEN implementation decisions and ADR handoff
+## 4. 왜 Reconciliation이 DynamoDB를 직접 수정하지 않는가
 
-다음은 Architecture 자체를 다시 OPEN으로 만드는 항목이 아니라 구현 ADR의 세부다.
+5분 Reconciliation은 PostgreSQL의 authoritative inventory state를 기준으로 Settlement를 생성한다.
 
-1. Kinesis partition key, retention, producer retry/observability.
-2. Firehose raw/reject representation, dynamic partition, delivery failure 처리.
-3. Flink keyed state, checkpoint/state backend, late Event/grace, sink idempotency.
-4. DynamoDB projection key, settled base/live delta representation, API access pattern.
-5. Iceberg table layout, catalog, compaction, batch schedule, table retention.
-6. reconciliation metadata contract, targeted settlement 범위, alert threshold.
-7. reference snapshot/version publication과 Historical BOM/lead-time history Data Gap.
+```text
+PostgreSQL
+quantity = 9200
+inventory_sequence = 1300
+        ↓
+Settlement
+settled_quantity = 9200
+settled_sequence = 1300
+```
 
-Storage/key/partition 상세 결정은 [`data-platform-storage-layout.md`](data-platform-storage-layout.md)에 반영하고, 다른 technical contract도 해당 Git 문서에 반영한다.
+Settlement를 DynamoDB에 직접 덮어쓰면 동시에 들어오는 Live Event와 write ownership이 분리된다.
 
-## 10. Deferred work
+따라서:
 
-이 문서는 application code, Flink job, AWS resource, S3 upload, Iceberg table, Decision API, monitoring/alert implementation을 대신하지 않는다. 구현 작업은 Linear Issue로 추적하고 상세 기술 계약은 Git docs/code를 따른다.
+```text
+Reconciliation Job
+→ Settlement Kinesis
+→ Flink
+→ DynamoDB
+```
+
+로 처리해 Flink를 Realtime State의 단일 처리 주체로 유지한다.
+
+Flink의 Projection 기본식:
+
+```text
+current_quantity_projection
+=
+latest settled_quantity
++
+valid contiguous live delta after settled_sequence
+```
+
+## 5. 왜 Realtime Event Stream과 Settlement Stream을 분리하는가
+
+두 Stream의 의미가 다르다.
+
+```text
+Realtime Event Kinesis
+= Business Mutation Stream
+
+Settlement Kinesis
+= Authoritative Correction / Checkpoint Stream
+```
+
+두 Stream 사이의 전역 ordering은 요구하지 않는다. Flink에서 둘 다 `(store_id, ingredient_id)`로 keyBy하고 `inventory_sequence`, `settled_sequence`, `settlement_version`을 이용해 상태를 결정한다.
+
+## 6. 왜 Bronze와 Realtime State를 분리하는가
+
+Bronze는 수신 History를 보존하고 Realtime State는 현재 조회를 빠르게 제공한다.
+
+```text
+Bronze
+= append-oriented history
+
+DynamoDB Realtime State
+= key별 current state
+```
+
+Realtime State를 Event History로 사용하지 않고, Bronze를 매 요청마다 스캔해 현재 재고를 계산하지 않는다.
+
+## 7. 왜 Silver와 Gold를 Batch로 두는가
+
+Silver/Gold는 초 단위 serving이 아니라 장기 분석과 Historical Context를 위한 데이터다.
+
+```text
+Bronze
+→ Silver Facts
+→ Store / Area / Cohort Gold Baseline
+```
+
+Flink에서 동일한 Historical Fact/Gold 로직을 다시 구현하지 않는다. Realtime과 Batch가 같은 Business Result를 두 벌 계산하는 Classical Lambda Architecture를 지향하지 않는다.
+
+## 8. 왜 Decision을 Flink/Gold에서 분리하는가
+
+최종 Risk는 다음 세 입력을 동시에 사용한다.
+
+```text
+Realtime Current State
++ Historical Baseline
++ Current Operational Policy / PO / Recipe
+```
+
+따라서 Forecast / Stockout Risk / Reorder Recommendation은 Decision Service가 조회 시점에 계산한다.
+
+Gold에 하루 1~2회 계산한 Risk를 저장해서 현재 Risk처럼 제공하지 않는다.
+
+## 9. Ordering / Delivery Decision
+
+Delivery는 at-least-once를 전제로 한다.
+
+```text
+event_id
+= duplicate identity
+
+store_id + ingredient_id
+= Inventory stream
+
+inventory_sequence
+= Inventory mutation order
+
+purchase_order_id
+= PO stream
+
+purchase_order_sequence
+= PO lifecycle order
+```
+
+Transport arrival order를 Business Order로 사용하지 않는다.
+
+## 10. Recovery Strategy
+
+정상 복구 우선순위:
+
+```text
+Flink Checkpoint Recovery
+→ Settlement 적용
+→ Targeted Reprocess
+→ Bronze Full Replay / Rebuild
+```
+
+모든 mismatch마다 Full Replay를 수행하지 않는다.
+
+## 11. 선택한 기술과 이유
+
+| 영역 | 선택 | 이유 |
+| --- | --- | --- |
+| Realtime Transport | Kinesis Data Streams | managed durable stream, Flink 연계 |
+| Bronze Delivery | Data Firehose | Event History를 S3로 지속 전달 |
+| Realtime State | Managed Flink | keyed state, checkpoint, window, sequence 처리 |
+| Realtime Read Model | DynamoDB | store/ingredient current lookup |
+| Batch Query/Transform | Athena | 현재 규모에서 Spark/Glue ETL보다 단순 |
+| Table Format | Iceberg + Parquet | Historical table/reprocess/update 확장성 |
+| Orchestration | EventBridge + Step Functions + Lambda | 현재 workflow 규모에서 Airflow 운영 부담 회피 |
+| Operational Truth | PostgreSQL | transaction/locking/current business state |
+
+## 12. 현재 채택하지 않는 구성
+
+- Airflow: 현재 workflow 규모에서는 운영 복잡도가 더 큼.
+- Glue ETL / Spark / EMR: 현재 Transform 규모에서는 과도함.
+- Kafka: 현재 AWS managed transport는 Kinesis로 통일.
+- Redis/OpenSearch serving: DynamoDB로 current point lookup을 먼저 충족.
+- Realtime Silver 전체 생성: Flink state와 Batch Silver 책임을 분리.
+
+## 13. 상세 구현 문서
+
+- Event/Bronze: [`data-processing/01-event-bronze.md`](data-processing/01-event-bronze.md)
+- Silver: [`data-processing/02-bronze-to-silver.md`](data-processing/02-bronze-to-silver.md)
+- Reference/Gold: [`data-processing/03-reference-and-gold.md`](data-processing/03-reference-and-gold.md)
+- Realtime/Reconciliation: [`data-processing/04-realtime-processing.md`](data-processing/04-realtime-processing.md)
+- Decision: [`data-processing/05-decision-serving.md`](data-processing/05-decision-serving.md)
+- Physical Storage: [`data-platform-storage-layout.md`](data-platform-storage-layout.md)
+- Workload: [`data-platform-workload-requirements.md`](data-platform-workload-requirements.md)

@@ -2,169 +2,202 @@
 
 ## 목적
 
-Historical Generator의 `events.jsonl`을 기존 Data Lake S3에 적재하고, 특정 historical `run_id`만 대상으로 Bronze → Silver → Store/Area/Cohort Baseline을 1회 검증한다.
-
-이 runbook은 정식 EventBridge / Step Functions orchestration 전에 데이터 계약과 변환 SQL을 검증하기 위한 smoke 경로다.
-
-## 1. 기존 Lake Bucket 확인
-
-Data Lake S3는 TRE-24의 `infra/stacks/realtime`에서 생성한다. 새 bucket을 만들지 않는다.
-
-```bash
-cd infra/stacks/realtime
-terraform output -raw lake_bucket_name
-```
-
-스크립트에서는 값을 환경변수로 전달한다.
-
-```bash
-export LAKE_BUCKET="$(terraform output -raw lake_bucket_name)"
-```
-
-bucket 이름을 코드나 SQL에 하드코딩하지 않는다.
-
-## 2. Historical Run 입력
-
-TRE-37의 한 run은 다음 형태다.
+Historical Generator의 한 `run_id`를 대상으로:
 
 ```text
-output/historical/<run_id>/
+events.jsonl
+→ Historical Bronze
+→ Silver Facts
+→ Reference Join
+→ Store / Area / Cohort Gold Baseline
+```
+
+을 작은 단위로 검증한다.
+
+이 Smoke는 Realtime Kinesis/Flink 완료 여부와 독립적으로 Batch Data Contract를 검증하기 위한 경로다.
+
+## 1. Historical Run 입력
+
+```text
+generator/output/historical/<run_id>/
 ├── events.jsonl
 └── snapshot.json
 ```
 
-`events.jsonl`은 여러 event type과 여러 business date가 섞인 파일이다.
+`events.jsonl`은 여러 Event Type과 날짜가 섞인 Canonical Event History다.
 
-## 3. Historical Bronze 업로드
+`snapshot.json`은 동일 Run 종료 시점의 Operational Bootstrap State이며 Batch Fact 입력이 아니다.
 
-단일 mixed `events.jsonl`을 final Bronze root에 그대로 복사하지 않는다.
+## 2. Historical Bronze 업로드
 
-공식 layout:
+실행:
 
-```text
-s3://<lake-bucket>/bronze/historical/
-  run_id=<run_id>/
-    event_type=<event_type>/
-      year=YYYY/month=MM/day=DD/
-        part-*.jsonl
+```bash
+cd generator
+
+uv run python -m scripts.upload_historical_run \
+  --run-id <run_id> \
+  --bucket <lake-bucket>
 ```
 
-partition date는 EventEnvelope의 `occurred_at` business date다.
-
-Uploader는 파일을 streaming read하고 bounded chunk 단위로 업로드한다. Event 1건마다 `PutObject`하지 않는다.
-
-완료 후:
+현재 uploader 구현은 streaming read + bounded chunk 방식으로 다음 경로에 적재한다.
 
 ```text
-s3://<lake-bucket>/bronze/historical/run_id=<run_id>/_SUCCESS
+bronze/historical/
+run_id=<run_id>/
+event_type=<event_type>/
+year=YYYY/month=MM/day=DD/
+part-*.jsonl
 ```
 
-marker를 생성한다.
+모든 Event에는 upload 시점의 `ingested_at`이 추가된다.
 
-Snapshot은 별도 artifact다.
+완료 marker:
 
 ```text
-s3://<lake-bucket>/bootstrap-snapshots/run_id=<run_id>/snapshot.json
+bronze/historical/run_id=<run_id>/_SUCCESS
 ```
 
-## 4. Batch Foundation
-
-`infra/stacks/application-batch`는 `realtime` Terraform remote state의 다음 output을 재사용한다.
+Snapshot:
 
 ```text
-lake_bucket_name
-lake_bucket_arn
+bootstrap-snapshots/run_id=<run_id>/snapshot.json
 ```
 
-Smoke에 필요한 최소 기반:
+같은 `run_id`가 이미 존재하면 기본적으로 overwrite하지 않는다.
 
-- Glue Catalog Database
-- Athena WorkGroup
-- Athena query result prefix: `system/athena-query-results/`
-- Bronze read / Silver write / Glue / Athena 최소 IAM
+## 3. Bronze 확인
 
-## 5. Bronze → Silver Smoke
-
-입력은 특정 완료 run 하나로 제한한다.
+최소 확인:
 
 ```text
-s3://<lake-bucket>/bronze/historical/run_id=<run_id>/
+_SUCCESS 존재
+Event Type별 object 존재
+Event의 run_id 일치
+source = historical-generator
+ingested_at 존재
+occurred_at 보존
 ```
 
-검증 mapping:
+Bronze에서 `event_id` dedup을 수행하지 않는다.
+
+## 4. Bronze → Silver Smoke
+
+대상 mapping:
 
 ```text
 order_created
-→ fact_order
-→ fact_order_item
+├─→ fact_order
+└─→ fact_order_item N
 
 inventory_consumed
-→ fact_inventory_movement
+└─→ fact_inventory_movement
 
 purchase_order_created
-→ fact_purchase_order
+└─→ fact_purchase_order
 
 inventory_received
-→ fact_receipt
-→ fact_inventory_movement
+├─→ fact_receipt
+└─→ fact_inventory_movement
 ```
 
 최소 검증:
 
-- Bronze total/event_type/unique event_id count
-- Silver Fact별 count
-- order item fan-out
-- receipt dual mapping
-- inventory movement delta sign
-- inventory_sequence 보존
-- 동일 run 재실행 idempotency
+- `event_id` 기반 idempotency
+- Order Item fan-out
+- Receipt dual mapping
+- Consumption delta 음수 / Receipt delta 양수
+- Decimal precision
+- `inventory_sequence` 보존
+- Event lineage 보존
+- 같은 `run_id` 재실행 시 duplicate Fact 미생성
 
-## 6. Silver → Baseline Smoke
+정확한 Fact 구조는 [`data-processing/02-bronze-to-silver.md`](data-processing/02-bronze-to-silver.md)를 따른다.
 
-Historical Silver를 사용해 다음 Gold baseline을 생성한다.
+## 5. Reference Snapshot 준비
+
+Gold는 Silver Fact만으로 Area/Cohort를 계산할 수 없으므로 분석에 필요한 Master Data Snapshot을 준비한다.
+
+```text
+PostgreSQL Master
+→ Reference Snapshot
+→ S3 Reference
+```
+
+MVP Historical 기간에는 Master가 변하지 않는다고 가정한다.
+
+Smoke에서는 최소한 다음 관계를 읽을 수 있어야 한다.
+
+```text
+store_id → area_id
+store → commercial_type / store_size / seat_count
+menu / ingredient / supplier
+menu_recipe
+```
+
+Reference의 exact physical dataset/versioning은 구현 단계에서 고정하되 아직 없는 synthetic field를 임의로 추가하지 않는다.
+
+## 6. Silver → Gold Baseline Smoke
+
+Ingredient:
+
+```text
+store_ingredient_consumption_baseline
+area_ingredient_consumption_baseline
+cohort_ingredient_consumption_baseline
+```
+
+Menu:
+
+```text
+store_menu_sales_baseline
+area_menu_sales_baseline
+cohort_menu_sales_baseline
+```
+
+Grain:
 
 ```text
 Store
-- store_ingredient_consumption_baseline
-- store_menu_sales_baseline
+= store_id + entity_id + day_of_week + hour_of_day
 
 Area
-- area_ingredient_consumption_baseline
-- area_menu_sales_baseline
+= area_id + entity_id + day_of_week + hour_of_day
 
 Cohort
-- cohort_ingredient_consumption_baseline
-- cohort_menu_sales_baseline
+= commercial_type + store_size_bucket + seat_count_bucket
+  + entity_id + day_of_week + hour_of_day
 ```
 
-기본 grain:
+Ingredient 핵심 Metric 이름은 `avg_consumption_quantity_per_hour` 방향을 사용한다.
+
+최소 provenance:
 
 ```text
-Store: store_id + entity_id + day_of_week + hour_of_day
-Area: area_id + entity_id + day_of_week + hour_of_day
-Cohort: commercial_type + store_size_bucket + seat_count_bucket
-        + entity_id + day_of_week + hour_of_day
-```
-
-최소 metadata:
-
-```text
-baseline_rate
 baseline_sample_days
 baseline_observation_count
 baseline_updated_at
 processing_run_id
 ```
 
-Cold Start 검증:
+정확한 Gold 구조는 [`data-processing/03-reference-and-gold.md`](data-processing/03-reference-and-gold.md)를 따른다.
+
+## 7. Cold Start 후보 확인
+
+Smoke 결과로 다음 후보가 실제 조회 가능한지 확인한다.
 
 ```text
-STORE → AREA → COHORT → REALTIME_ONLY
+STORE
+→ AREA
+→ COHORT
+→ REALTIME_ONLY
 ```
 
-## 7. 정식 Batch로 승격
+Smoke 단계에서는 Decision Service 전체를 구현하지 않아도 된다. 각 Grain의 Baseline Row가 생성되고 sample metadata가 존재하는지 확인하면 된다.
 
-Smoke에서 검증한 schema와 SQL을 버리지 않고 TRE-31의 정식 workflow에서 재사용한다.
+## 8. 정식 Batch로 승격
+
+Smoke에서 검증한 SQL/transform을 정식 Batch에서 재사용한다.
 
 ```text
 EventBridge Scheduler
@@ -173,7 +206,19 @@ EventBridge Scheduler
 → Athena
 → Silver Iceberg
 → Gold Baseline
-→ Authoritative Settlement
 ```
 
-최종 current Forecast / Stockout Risk / Reorder Recommendation은 Batch 결과를 그대로 보여주는 것이 아니라 Decision Service가 최신 realtime primitive와 resolved baseline을 결합해 계산한다.
+Periodic Batch가 최종 현재 Stockout Risk를 저장하지 않는다.
+
+최종 Decision은:
+
+```text
+DynamoDB Realtime State
++ Gold Baseline
++ PostgreSQL Current Data
+→ Decision Service
+```
+
+에서 계산한다.
+
+5분 Reconciliation/Settlement는 이 Historical Batch Smoke와 다른 경로이며 [`data-processing/04-realtime-processing.md`](data-processing/04-realtime-processing.md)를 따른다.

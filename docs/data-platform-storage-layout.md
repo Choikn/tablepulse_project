@@ -2,22 +2,9 @@
 
 ## 1. 문서 역할
 
-이 문서는 TABLEPULSE의 **물리 저장 구조와 파티셔닝 계약**의 Source of Truth다.
+이 문서는 TABLEPULSE의 **물리 저장 위치, Partition, Key 경계**를 정의한다.
 
-이 문서가 답하는 질문:
-
-- Historical `events.jsonl`은 S3 어디에 적재하는가?
-- Realtime Bronze prefix와 partition은 무엇인가?
-- `snapshot.json`은 어디에 저장하는가?
-- Silver/Gold/Ops/System 데이터는 어떤 S3 영역을 사용하는가?
-- DynamoDB의 logical key/access pattern은 무엇인가?
-
-이 문서가 담당하지 않는 것:
-
-- Bronze/Silver/Gold의 business 의미 → [`data-platform-logical-model.md`](data-platform-logical-model.md)
-- Dataset column/type/null/validation → [`data-platform-canonical-schemas.md`](data-platform-canonical-schemas.md)
-- Forecast/Cold Start/Risk/Recommendation → [`data-product-serving-contract.md`](data-product-serving-contract.md)
-- Architecture 선택 근거 → [`data-platform-architecture-evaluation.md`](data-platform-architecture-evaluation.md)
+데이터의 의미와 처리 방식은 `docs/data-processing/01~05`를 따른다.
 
 ## 2. 저장소 책임
 
@@ -26,35 +13,46 @@ PostgreSQL
 → Operational Current Truth
 
 DynamoDB
-→ Realtime Serving Primitive + Current Correctness/Settlement State
+→ Flink가 유지하는 Realtime Current Read Model
 
 S3 Bronze
-→ Immutable Raw Event History / Official Replay Source
+→ Event History / Replay Source
 
 S3 Silver
-→ Canonical Business Fact History (Iceberg)
+→ Canonical Business Fact History
+
+S3 Reference
+→ Historical Batch용 Master Snapshot
 
 S3 Gold
-→ Historical Baseline / HQ Analytical Data / Settlement History
+→ Historical Baseline / Historical Analytics
 
 S3 Ops
-→ Reconciliation / DQ / Processing Run / Recovery History
+→ Reconciliation / DQ / Processing / Recovery History
+
+S3 System
+→ Flink/Athena/Batch internal artifacts
 ```
 
-## 3. S3 전체 logical layout
+## 3. S3 Logical Layout
 
-실제 bucket 이름은 Terraform output을 사용하며 문서의 예시 이름을 실제 resource name으로 가정하지 않는다.
+실제 bucket 이름은 Terraform output을 사용한다.
 
 ```text
 s3://<lake-bucket>/
 ├── bronze/
 │   ├── event_type=<event_type>/
-│   │   └── source=realtime/year=YYYY/month=MM/day=DD/hour=HH/
+│   │   └── source=realtime/
+│   │       └── year=YYYY/month=MM/day=DD/hour=HH/
 │   └── historical/
 │       └── run_id=<run_id>/
-│           └── event_type=<event_type>/
-│               └── year=YYYY/month=MM/day=DD/
-│                   └── part-*.jsonl
+│           ├── event_type=<event_type>/
+│           │   └── year=YYYY/month=MM/day=DD/
+│           │       └── part-*.jsonl
+│           └── _SUCCESS
+│
+├── reference/
+│   └── <reference-dataset>/
 │
 ├── silver/
 │   ├── fact_order/
@@ -69,8 +67,7 @@ s3://<lake-bucket>/
 │   ├── area_menu_sales_baseline/
 │   ├── area_ingredient_consumption_baseline/
 │   ├── cohort_menu_sales_baseline/
-│   ├── cohort_ingredient_consumption_baseline/
-│   └── settlement/
+│   └── cohort_ingredient_consumption_baseline/
 │
 ├── ops/
 │   ├── reconciliation_result/
@@ -84,16 +81,23 @@ s3://<lake-bucket>/
 └── system/
     ├── flink/
     │   ├── checkpoints/
-    │   ├── savepoints/
-    │   └── artifacts/
+    │   └── savepoints/
     ├── athena-query-results/
-    ├── batch-artifacts/
-    └── schemas/
+    └── batch-artifacts/
 ```
 
 ## 4. Realtime Bronze
 
-Realtime Event는 Backend Outbox Worker/Event Publisher → Kinesis → Firehose를 통해 Bronze에 적재한다.
+Realtime Event:
+
+```text
+Backend Outbox
+→ Realtime Kinesis
+→ Firehose
+→ S3 Bronze
+```
+
+권장 layout:
 
 ```text
 bronze/
@@ -102,22 +106,11 @@ source=realtime/
 year=YYYY/month=MM/day=DD/hour=HH/
 ```
 
-S3 partition은 platform arrival 기준이다. 5분 Reconciliation을 위해 5분 단위 S3 partition을 만들지 않는다. hour partition을 prune한 뒤 `ingested_at`으로 closed 5-minute window를 filter한다.
-
-Canonical `EventEnvelope.source`는 `backend`이며 `source=realtime` S3 partition은 storage/ingestion 분류다. 두 개념을 혼동하지 않는다.
+`source=realtime`은 S3 storage 분류이고 EventEnvelope의 `source="backend"`와 다른 개념이다.
 
 ## 5. Historical Bronze
 
-Historical Generator의 local `events.jsonl`은 여러 `event_type`과 여러 business date가 섞인 파일이다.
-
-따라서 다음처럼 단일 파일을 final Bronze에 직접 복사하지 않는다.
-
-```text
-# 금지
-bronze/historical/run_id=<run_id>/events.jsonl
-```
-
-Historical uploader가 streaming read하여 `event_type + occurred_at business date` 기준으로 bounded chunk를 만든 뒤 다음 layout으로 적재한다.
+현재 Historical uploader 구현은 `events.jsonl`을 streaming read하면서 `event_type + occurred_at date`로 partition하고 bounded chunk로 올린다.
 
 ```text
 bronze/historical/
@@ -127,34 +120,40 @@ year=YYYY/month=MM/day=DD/
 part-*.jsonl
 ```
 
-원칙:
+모든 Event object에는 upload boundary에서 `ingested_at`을 추가한다.
 
-- Event 1건마다 `PutObject`하지 않는다.
-- 동일 `run_id` overwrite는 기본 거부한다.
-- 모든 partition upload가 성공한 뒤 run-level `_SUCCESS` marker를 만든다.
-- local Canonical EventEnvelope 원본은 수정하지 않는다.
-- `ingested_at`은 upload boundary의 platform metadata이며 Canonical EventEnvelope required field가 아니다.
-
-실행 절차는 [`historical-batch-smoke-runbook.md`](historical-batch-smoke-runbook.md)를 따른다.
-
-## 6. Bootstrap Snapshot
-
-Historical Event History와 Final Operational Snapshot은 별도 artifact다.
+완료 marker:
 
 ```text
-bootstrap-snapshots/
-run_id=<run_id>/
-snapshot.json
+bronze/historical/run_id=<run_id>/_SUCCESS
 ```
 
-- `events.jsonl` → Bronze/Silver/Gold analytical history
-- `snapshot.json` → PostgreSQL operational bootstrap
+Snapshot:
 
-Historical Event 전체를 PostgreSQL에 replay하여 bootstrap하지 않는다. Snapshot은 Silver/Gold Event scan 대상이 아니다.
+```text
+bootstrap-snapshots/run_id=<run_id>/snapshot.json
+```
 
-## 7. Silver physical layout
+`events.jsonl`과 `snapshot.json`은 서로 다른 artifact다.
 
-Silver logical datasets:
+## 6. Reference Snapshot
+
+Historical Gold 계산에 필요한 PostgreSQL Master를 S3 Reference로 복제한다.
+
+```text
+PostgreSQL Master
+→ Reference Snapshot
+→ S3 reference/
+→ Gold Batch
+```
+
+MVP에서는 Historical 기간 동안 Master Data가 변하지 않는다고 가정하므로 하나의 일관된 snapshot으로 해당 기간을 해석할 수 있다.
+
+정확한 dataset 이름/versioning은 Reference Snapshot 구현 시 확정한다. 아직 고정되지 않은 `snapshot_id`, `valid_from` 같은 필드를 이 문서에서 임의로 contract화하지 않는다.
+
+## 7. Silver
+
+Logical datasets:
 
 ```text
 fact_order
@@ -164,48 +163,108 @@ fact_purchase_order
 fact_receipt
 ```
 
-저장 형식:
+기본 저장 방향:
 
 ```text
-Apache Iceberg + Parquet
+Iceberg + Parquet
 Glue Data Catalog
 Athena
 ```
 
-Iceberg physical object path를 business contract로 고정하지 않는다. logical partition transform은 query pattern과 business/event date를 기준으로 결정한다.
+Iceberg physical object path 자체를 Business Contract로 사용하지 않는다.
 
-초기 후보:
+Partition transform은 실제 Query Pattern과 Event Time을 보고 결정한다. 구현 전 후보를 확정값처럼 문서에 고정하지 않는다.
 
-```text
-fact_order              → days(ordered_at)
-fact_order_item         → days(ordered_at)
-fact_inventory_movement → days(occurred_at)
-fact_purchase_order     → days(ordered_at)
-fact_receipt            → days(received_at)
-```
+## 8. Gold
 
-Reprocess는 `_reprocess_1` 같은 별도 business partition을 만들지 않고 동일 logical range를 idempotent하게 다시 계산한다.
-
-## 8. Gold physical layout
-
-Gold의 business semantics와 정확한 schema는 Logical Model/Canonical Schemas가 담당한다. 이 문서는 storage family만 정의한다.
-
-MVP baseline families:
+Gold에는 Historical Baseline / Analytics를 저장한다.
 
 ```text
-store_menu_sales_baseline
 store_ingredient_consumption_baseline
-area_menu_sales_baseline
 area_ingredient_consumption_baseline
-cohort_menu_sales_baseline
 cohort_ingredient_consumption_baseline
+
+store_menu_sales_baseline
+area_menu_sales_baseline
+cohort_menu_sales_baseline
 ```
 
-Gold는 Iceberg + Parquet + Glue Catalog를 기본으로 한다. Forecast/Risk/Recommendation의 최신 사용자 응답을 Gold table 자체의 책임으로 두지 않는다.
+**Settlement Current State를 Gold에 저장하지 않는다.** Settlement는 Realtime correction input이며 Kinesis를 통해 Flink에 전달된다. 장기 감사 이력만 필요하면 `ops/settlement_history/`에 기록한다.
 
-## 9. Ops / System
+## 9. DynamoDB
 
-Ops history:
+DynamoDB는 Event History가 아니라 Realtime Current State를 저장한다.
+
+### Inventory State
+
+Grain:
+
+```text
+store_id + ingredient_id
+```
+
+Logical key 예시:
+
+```text
+PK = STORE#<store_id>
+SK = INGREDIENT#<ingredient_id>
+```
+
+동일 Item 안에서 다음 Realtime/Settlement state를 함께 관리한다.
+
+```text
+current_quantity_projection
+recent_consumption_quantity_1h
+last_receipt_at
+last_applied_sequence
+settled_sequence
+settled_quantity
+settlement_version
+provisional_updated_at
+```
+
+별도의 DynamoDB `SETTLEMENT#...` item을 기본 설계로 두지 않는다. Live Event와 Settlement를 Flink가 같은 keyed state에 적용한 뒤 같은 Inventory Read Model을 갱신한다.
+
+### Store Sales State
+
+Grain:
+
+```text
+store_id
+```
+
+### Store Menu Sales State
+
+Grain:
+
+```text
+store_id + menu_id
+```
+
+정확한 State JSON은 [`data-processing/04-realtime-processing.md`](data-processing/04-realtime-processing.md)를 따른다.
+
+## 10. Settlement Stream
+
+Settlement는 S3 partition이 아니라 별도 Kinesis Stream으로 전달한다.
+
+```text
+5분 Reconciliation
+→ Settlement Kinesis
+→ Flink
+→ DynamoDB inventory_realtime_state
+```
+
+권장 partition key:
+
+```text
+store_id + ingredient_id
+```
+
+Realtime Kinesis와 Settlement Kinesis 사이의 전역 ordering은 보장하지 않으며, Flink의 business sequence/version 규칙으로 상태를 결정한다.
+
+## 11. Ops / System
+
+장기 운영 이력:
 
 ```text
 ops/reconciliation_result/
@@ -214,76 +273,26 @@ ops/settlement_history/
 ops/processing_run/
 ```
 
-MVP에서는 JSON Lines 또는 Parquet로 시작할 수 있고 UPDATE/MERGE 요구가 생긴 dataset만 Iceberg 전환을 검토한다.
-
 System artifact:
 
 ```text
 system/flink/checkpoints/
 system/flink/savepoints/
-system/flink/artifacts/
 system/athena-query-results/
 system/batch-artifacts/
-system/schemas/
 ```
 
-Business analytical query는 `system/`을 scan하지 않는다.
+Business query는 `system/`을 분석 데이터처럼 사용하지 않는다.
 
-## 10. DynamoDB logical key boundary
-
-DynamoDB는 analytical history가 아니라 재생성 가능한 current serving/correctness state를 저장한다.
-
-### Inventory realtime primitive
-
-Grain:
+## 12. Source of Truth
 
 ```text
-(store_id, ingredient_id)
+Event/Bronze        → data-processing/01-event-bronze.md
+Silver              → data-processing/02-bronze-to-silver.md
+Reference/Gold      → data-processing/03-reference-and-gold.md
+Realtime/Settlement → data-processing/04-realtime-processing.md
+Decision            → data-processing/05-decision-serving.md
+Physical Storage    → 이 문서
 ```
 
-logical key 예시:
-
-```text
-PK = STORE#<store_id>
-SK = INGREDIENT#<ingredient_id>
-```
-
-최소 payload 의미는 Logical Model의 Realtime Serving contract를 따른다.
-
-### Settlement state
-
-Grain:
-
-```text
-(store_id, ingredient_id)
-```
-
-logical key 예시:
-
-```text
-PK = SETTLEMENT#STORE#<store_id>
-SK = INGREDIENT#<ingredient_id>
-```
-
-### Reconciliation window metadata
-
-Grain:
-
-```text
-(store_id, ingredient_id, window_start)
-```
-
-logical key 예시:
-
-```text
-PK = RECON#STORE#<store_id>#INGREDIENT#<ingredient_id>
-SK = WINDOW#<YYYY-MM-DDTHH:MM>
-```
-
-최근 operational metadata에는 TTL을 적용할 수 있으며 장기 감사 이력은 S3 Ops에 남긴다.
-
-## 11. 변경 규칙
-
-저장 경로/partition/key 변경이 코드, Terraform, Athena query, Glue table 또는 replay procedure에 영향을 준다면 이 문서를 같은 PR에서 갱신한다.
-
-질문이 **“어디에 저장하는가 / 어떤 partition 또는 key를 사용하는가?”**라면 이 문서가 첫 번째 Source of Truth다.
+Storage 변경이 Terraform, SQL, Flink, Replay에 영향을 주면 코드와 이 문서를 같은 PR에서 갱신한다.

@@ -12,7 +12,8 @@
 - [ ] Backend
 - [ ] Generator
 - [ ] Contract
-- [ ] Docs / Infra
+- [ ] Data Platform / Infra
+- [ ] Docs
 
 ## 검증
 
@@ -20,10 +21,22 @@
 - [ ] 관련 테스트 확인
 - [ ] 기존 기능 영향 확인
 
-## 설계 변경
+## Technical Contract 변경
 
 - [ ] 없음
-- [ ] 있음 — 관련 Linear 문서 반영
+- [ ] 있음 — 관련 GitHub technical docs를 같은 PR에서 갱신함
+
+Data Processing 변경 시 우선 확인:
+
+```text
+docs/data-processing/01-event-bronze.md
+docs/data-processing/02-bronze-to-silver.md
+docs/data-processing/03-reference-and-gold.md
+docs/data-processing/04-realtime-processing.md
+docs/data-processing/05-decision-serving.md
+```
+
+Storage/Partition/Key 변경 시 `docs/data-platform-storage-layout.md`도 확인한다.
 
 ## 리뷰 포인트
 
