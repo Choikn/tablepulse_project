@@ -11,29 +11,14 @@
 ## 2. 현재 책임 경계
 
 ```text
-PostgreSQL
-= Operational Current Truth
-
-Bronze
-= Event History / Replay Source
-
-Silver
-= Canonical Atomic Business Facts
-
-Reference Snapshot
-= Historical Batch용 Master Data
-
-Gold
-= Historical Baseline / Historical Analytics
-
-Flink
-= Realtime State + Settlement 적용
-
-DynamoDB
-= 재생성 가능한 Realtime Current Read Model
-
-Decision Service
-= Realtime + Gold + PostgreSQL Current를 결합한 Forecast/Risk/Recommendation
+PostgreSQL = Backend Operational Current Truth / Current Decision Data
+Bronze = Event History / Reconciliation / Replay Source
+Silver = Canonical Atomic Business Facts
+Reference Snapshot = Historical Batch용 Master Data
+Gold = Historical Baseline / Historical Analytics
+Flink = Realtime State + Correctness State + Settlement 적용
+DynamoDB = 재생성 가능한 Realtime Current Read Model
+Decision Service = Realtime + Gold + PostgreSQL Current를 결합한 Forecast/Risk/Recommendation
 ```
 
 ## 3. 전체 Architecture
@@ -49,19 +34,31 @@ Realtime Request
 → Transactional Outbox
 → Publisher
 → Realtime Kinesis
-   ├─→ Firehose → S3 Bronze
-   └─→ Flink ─────────────────────────┐
-                                      │
-PostgreSQL Inventory                  │
-→ every 5 min Reconciliation          │
-→ Settlement Kinesis ─────────────────┤
-                                      ↓
-                           DynamoDB Realtime State
-                                      │
-Bronze → Silver → Gold Baseline ──────┤
-PostgreSQL Current Data ──────────────┤
-                                      ↓
-                             Decision Service
+   ├─→ Firehose → S3 Bronze ──────┐
+   └─→ Flink → DynamoDB ──────────┤
+                                   │
+                         every 5 minutes
+                                   ↓
+                            Reconciliation
+                           PASS   │   FAIL
+                                  │     ↓
+                                  │ Targeted Bronze Batch
+                                  │     ↓
+                                  └→ Settlement Kinesis
+                                         ↓
+                                       Flink
+                                         ↓
+                              DynamoDB correction
+
+PostgreSQL Master → S3 Reference ─┐
+Bronze → Silver ──────────────────┤
+                                   ↓
+                              Gold Baseline
+                                   │
+DynamoDB Realtime State ──────────┤
+PostgreSQL Current Data ──────────┤
+                                   ↓
+                              Decision Service
 ```
 
 ## 4. Event Contract
@@ -94,34 +91,18 @@ run_id
 data
 ```
 
-`source`:
-
-```text
-historical-generator
-backend
-```
+`source`는 `historical-generator` 또는 `backend`다.
 
 `ingested_at`은 EventEnvelope field가 아니라 Data Platform ingestion metadata다.
-
-실제 Backend → Kinesis wire representation은 JSON이며 Avro schema는 Contract 정의/검증에 사용될 수 있다.
 
 ## 5. Sequence / Dedup
 
 ```text
-event_id
-= dedup identity
-
-(store_id, ingredient_id)
-= Inventory stream
-
-inventory_sequence
-= Inventory mutation order
-
-purchase_order_id
-= PO stream
-
-purchase_order_sequence
-= PO lifecycle order
+event_id = dedup identity
+(store_id, ingredient_id) = Inventory stream
+inventory_sequence = Inventory mutation order
+purchase_order_id = PO stream
+purchase_order_sequence = PO lifecycle order
 ```
 
 Transport arrival order를 Business Order로 사용하지 않는다.
@@ -174,17 +155,33 @@ provisional_updated_at
 
 `recent_consumption_quantity_1h`는 최근 한 시간의 수량 합이다. persisted field를 `recent_consumption_rate_1h`로 부르지 않는다.
 
-## 8. 5분 Reconciliation
+## 8. 5분 Reconciliation / Settlement
 
 현재 설계:
 
 ```text
-PostgreSQL authoritative inventory
-→ Reconciliation Job
+S3 Bronze
++
+Flink processing/state metadata
+→ closed ingest window / processing accounting / sequence continuity 검사
+→ PASS / FAIL
+```
+
+PASS이면 감사 결과만 기록한다. Settlement를 5분마다 무조건 발행하지 않는다.
+
+FAIL이면:
+
+```text
+영향 key/range 식별
+→ Athena Targeted Bronze query
+→ safe settled_sequence까지 재계산
+→ correct settled_quantity
 → Settlement Kinesis
 → Flink
 → DynamoDB correction
 ```
+
+PostgreSQL inventory를 Reconciliation source로 사용하지 않는다.
 
 Settlement 예:
 
@@ -212,13 +209,17 @@ Reconciliation Job이 DynamoDB를 직접 수정하지 않는다. Flink가 Realti
 
 ## 9. Gold / Decision
 
-Historical Baseline:
+Historical Gold:
 
 ```text
-STORE
-AREA
-COHORT
+PostgreSQL Master
+→ S3 Reference Snapshot
+
+Silver + Reference Snapshot
+→ STORE / AREA / COHORT Baseline
 ```
+
+Gold Batch에서 운영 PostgreSQL을 직접 대량 JOIN하지 않는다.
 
 Cold Start:
 
@@ -226,7 +227,14 @@ Cold Start:
 STORE → AREA → COHORT → REALTIME_ONLY
 ```
 
-Decision Service가 최신 Realtime State + Gold Baseline + PostgreSQL Current Policy/PO/Recipe를 조합한다.
+Current Decision:
+
+```text
+DynamoDB Realtime State
++ Gold Baseline
++ PostgreSQL Current Policy/PO/Recipe
+→ Decision Service
+```
 
 Ingredient Risk가 authoritative하며 영향을 받는 Menu는 현재 `menu_recipe`로 연결한다.
 
@@ -260,9 +268,12 @@ Terraform / GitHub Actions
 - Event Contract는 actual `restaurant-contract`를 확인한다.
 - Data processing 변경 전 `docs/data-processing/01~05`를 확인한다.
 - Storage 변경은 `docs/data-platform-storage-layout.md`도 갱신한다.
-- PostgreSQL Operational Truth와 DynamoDB Realtime Projection을 혼동하지 않는다.
+- PostgreSQL Operational 역할, Reference Snapshot 역할, Reconciliation 역할을 혼동하지 않는다.
+- 5분 Reconciliation에 PostgreSQL current inventory를 자동으로 연결하지 않는다.
+- Settlement는 mismatch correction이며 정기 checkpoint가 아니다.
 - Historical `events.jsonl`과 `snapshot.json`을 같은 용도로 사용하지 않는다.
 - Realtime과 Batch에서 동일 Decision Logic을 두 벌 구현하지 않는다.
+- schema 변경은 기존 field로 해결할 수 없는 correctness 근거가 있을 때만 검토한다.
 - 문서와 코드가 충돌하면 실제 구현 상태와 Target Contract를 명확히 구분한다.
 
 ## 12. 문서

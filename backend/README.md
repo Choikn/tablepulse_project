@@ -106,17 +106,23 @@ Realtime Kinesis
   └─→ Flink → DynamoDB Realtime State
 ```
 
-5분 Reconciliation은 Backend Event Stream을 다시 계산하는 작업이 아니다.
+5분 Data Platform Reconciliation은 Backend/PostgreSQL에서 current inventory를 읽어 Settlement를 만드는 작업이 아니다.
 
 ```text
-PostgreSQL authoritative inventory
-→ Reconciliation Job
+S3 Bronze
++
+Flink processing/state metadata
+→ 5분 Reconciliation
+→ PASS / FAIL
+→ FAIL이면 Targeted Bronze recalculation
 → Settlement Kinesis
 → Flink
 → DynamoDB correction
 ```
 
-PostgreSQL은 계속 Operational Current Truth다.
+Backend/PostgreSQL은 이 경로의 Settlement source가 아니다. PostgreSQL은 계속 Backend의 Operational Current Truth이며, Current Decision에서 필요한 운영정보를 제공할 수 있다.
+
+Backend의 `scripts/verify_postgres_e2e.py`에 있는 PostgreSQL 내부 inventory/movement reconciliation 검사는 Data Platform 5분 Reconciliation과 별도 책임이다.
 
 ## Bootstrap
 

@@ -16,35 +16,50 @@ Realtime Request
 FastAPI → PostgreSQL → Transactional Outbox → Publisher
                                              ↓
                                      Realtime Kinesis
-                                      ├→ Firehose → S3 Bronze
-                                      └→ Flink ───────────────┐
-                                                              │
-PostgreSQL Inventory                                         │
-      ↓ every 5 minutes                                      │
-Reconciliation Job → Settlement Kinesis ─────────────────────┤
-                                                              ↓
-                                               DynamoDB Realtime State
-                                                              │
-S3 Bronze → Silver Facts → Gold Baselines ───────────────────┤
-PostgreSQL Current Operational Data ─────────────────────────┤
-                                                              ↓
-                                                     Decision Service
-                                                              ↓
-                                         Forecast / Stockout Risk /
-                                         Reorder Recommendation
+                                      ├→ Firehose → S3 Bronze ───────┐
+                                      └→ Flink → DynamoDB ───────────┤
+                                                                     │
+                                                           every 5 minutes
+                                                                     ↓
+                                                              Reconciliation
+                                                           PASS     │     FAIL
+                                                                    │       ↓
+                                                                    │ Targeted Bronze Batch
+                                                                    │       ↓
+                                                                    └→ Settlement Kinesis
+                                                                            ↓
+                                                                          Flink
+                                                                            ↓
+                                                             DynamoDB correction
+
+S3 Bronze → Silver Facts ─┐
+PostgreSQL Master → S3 Reference ─┤
+                                 ↓
+                            Gold Baselines
+                                 │
+DynamoDB Realtime State ──────────┤
+PostgreSQL Current Data ──────────┤
+                                 ↓
+                         Decision Service
+                                 ↓
+               Forecast / Stockout Risk /
+               Reorder Recommendation
 ```
 
 핵심 책임은 다음과 같습니다.
 
 ```text
-PostgreSQL = Operational Current Truth
-Bronze     = Event History / Replay Source
+PostgreSQL = Backend Operational Current Truth / Current Decision Data
+Bronze     = Event History / Replay / Reconciliation Source
 Silver     = Canonical Atomic Business Facts
+Reference  = Historical Gold 계산용 Master Snapshot
 Gold       = Historical Baseline / Historical Analytics
-Flink      = Realtime State + Settlement 적용
+Flink      = Realtime State + Correctness State + Settlement 적용
 DynamoDB   = 재생성 가능한 Current Read Model
 Decision   = Realtime + Gold + PostgreSQL Current 조합
 ```
+
+5분 Reconciliation은 PostgreSQL inventory를 읽어 정기 Settlement를 만드는 작업이 아닙니다. S3 Bronze와 Flink processing/state metadata를 같은 closed window / sequence 기준으로 검사하고, mismatch가 확인된 경우에만 Bronze 기반 Targeted Settlement를 생성합니다.
 
 ## Event Contract
 
@@ -107,6 +122,24 @@ snapshot.json
 
 Historical Event 전체를 PostgreSQL에 replay해서 현재 상태를 만들지 않습니다.
 
+Historical Gold는 운영 PostgreSQL을 매번 직접 JOIN하지 않습니다.
+
+```text
+PostgreSQL Master
+→ S3 Reference Snapshot
++ Silver Facts
+→ Gold Baseline
+```
+
+현재 시점의 Decision은 별도로 PostgreSQL Current Data를 사용할 수 있습니다.
+
+```text
+DynamoDB Realtime State
++ Gold Baseline
++ PostgreSQL Current Data
+→ Decision Service
+```
+
 특정 Snapshot으로 로컬 Backend를 초기화하려면:
 
 ```bash
@@ -144,8 +177,8 @@ GitHub = HOW / Technical Source of Truth
 
 - Kinesis / Firehose Realtime Bronze
 - Managed Flink Realtime State
-- Settlement Kinesis + 5분 Reconciliation
-- Silver / Gold Batch
+- Bronze ↔ Flink 5분 Reconciliation + Targeted Settlement
+- Silver / Gold Batch + Reference Snapshot
 - Decision Service / Store-HQ read model
 
 TABLEPULSE는 범용 ERP/WMS나 완전 자동 발주 시스템을 목표로 하지 않습니다.

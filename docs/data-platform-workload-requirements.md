@@ -15,20 +15,22 @@
 | PO Stream | `purchase_order_id` + `purchase_order_sequence` |
 | Operational Truth | PostgreSQL |
 | Realtime State | Flink → DynamoDB |
-| Reconciliation | PostgreSQL → 5분 Settlement → Kinesis → Flink |
-| Historical Batch | Bronze → Silver → Gold |
+| Reconciliation | S3 Bronze + Flink metadata/state → 5분 PASS/FAIL |
+| Settlement | Reconciliation mismatch 시 Targeted Bronze correction → Kinesis → Flink |
+| Historical Batch | Bronze → Silver + Reference → Gold |
 | Cold Start | STORE → AREA → COHORT → REALTIME_ONLY |
 
 ## 3. Workload Matrix
 
 | Dataset/State | Grain | Freshness | Update | 주요 사용 |
 | --- | --- | --- | --- | --- |
-| Bronze Event | arrival 1건 | near-realtime 또는 historical upload | append | replay/audit |
+| Bronze Event | arrival 1건 | near-realtime 또는 historical upload | append | replay/audit/reconciliation |
 | Silver Facts | atomic business fact | batch | idempotent rebuild | analytics/baseline |
 | `inventory_realtime_state` | store+ingredient | seconds/minutes | continuous | current inventory/decision |
 | `store_realtime_sales` | store | seconds/minutes | continuous | Store/HQ current |
 | `store_menu_realtime_sales` | store+menu | seconds/minutes | continuous | Store/HQ current |
-| Settlement | store+ingredient | 5분 cadence | event-driven correction | realtime state base correction |
+| Reconciliation Result | closed window / stream | 5분 cadence | append | DQ/correctness audit |
+| Settlement | store+ingredient | mismatch 발생 시 | event-driven correction | realtime state base correction |
 | Store Baseline | store+entity+dow+hour | batch | recompute | decision |
 | Area Baseline | area+entity+dow+hour | batch | recompute | cold start |
 | Cohort Baseline | cohort+entity+dow+hour | batch | recompute | cold start |
@@ -90,23 +92,40 @@ today_sales_amount
 
 ## 6. Reconciliation / Settlement Requirements
 
-5분 Reconciliation은 Silver/Gold를 만드는 Batch가 아니다.
+5분 Reconciliation은 Silver/Gold를 만드는 Batch도, PostgreSQL inventory checkpoint를 주기적으로 발행하는 작업도 아니다.
 
 ```text
-PostgreSQL authoritative inventory
+S3 Bronze
++
+Flink processing/state metadata
         ↓
-store_id + ingredient_id
-settled_sequence
-settled_quantity
-settlement_version
+closed window / processing accounting / sequence continuity 검사
         ↓
-Settlement Kinesis
-        ↓
-Flink
+     PASS / FAIL
+             │
+             └─ FAIL
+                  ↓
+          Targeted Bronze query
+                  ↓
+       safe settled_sequence
+       correct settled_quantity
+                  ↓
+         Settlement Kinesis
+                  ↓
+               Flink
 ```
 
-요구사항:
+Reconciliation 요구사항:
 
+- 같은 closed ingest window의 Bronze/Flink 수신량 비교
+- Flink processing accounting 검증
+- sequence scope별 `last_contiguous_sequence` / unresolved gap 확인
+- PASS/FAIL 및 anomaly history 기록
+- PASS 자체는 Settlement Event 발생을 의미하지 않음
+
+Settlement 요구사항:
+
+- mismatch 범위에 대해서만 targeted correction
 - 동일 Inventory Stream에 대해 monotonic settlement 처리
 - same settlement replay idempotency
 - older settlement 무시
@@ -137,10 +156,15 @@ Silver는 Event를 Canonical Business Fact로 변환한다.
 Gold는 Historical Context다.
 
 ```text
+PostgreSQL Master
+→ S3 Reference Snapshot
+
 Silver Facts
 + Reference Snapshot
 → Store / Area / Cohort Baseline
 ```
+
+Gold Batch가 운영 PostgreSQL을 매번 직접 대량 JOIN하지 않는다.
 
 요구사항:
 
@@ -163,6 +187,8 @@ Realtime State
 → Forecast / Risk / Recommendation
 ```
 
+PostgreSQL Current는 Reconciliation source가 아니라 현재 Supplier/Lead Time/Reorder Policy/Outstanding PO/Recipe 등 Decision에 필요한 Operational Data다.
+
 요구사항:
 
 - STORE → AREA → COHORT → REALTIME_ONLY baseline resolution
@@ -178,7 +204,7 @@ Realtime State
 | --- | --- | --- |
 | Silver | Bronze | run/period rebuild |
 | Gold | Silver + Reference | target recompute |
-| Realtime State | Flink checkpoint + Settlement + Event replay | recover/correct |
+| Realtime State | Flink checkpoint + Targeted Settlement + Event replay | recover/correct |
 | Decision | current inputs + lineage | recompute |
 | Ops | runtime/batch metadata | 재생성 또는 감사 이력 조회 |
 
@@ -186,7 +212,7 @@ Recovery 우선순위:
 
 ```text
 Checkpoint Recovery
-→ Settlement Correction
+→ Targeted Settlement
 → Targeted Reprocess
 → Full Bronze Replay/Rebuild
 ```
@@ -201,7 +227,7 @@ lag / freshness
 duplicate / reject
 sequence gap / stale / conflict
 checkpoint status
-reconciliation run
+reconciliation run / PASS / FAIL
 settlement version / age
 batch run
 replay success/failure

@@ -42,32 +42,16 @@ Event Contract:
 ## 3. 현재 책임 경계
 
 ```text
-Generator
-= synthetic Historical world + Realtime customer traffic
-
-Backend / PostgreSQL
-= Operational Current Truth
-
-Transactional Outbox
-= DB transaction과 Event publish 경계
-
-Bronze
-= Event History / Replay Source
-
-Silver
-= Canonical Atomic Business Facts
-
-Reference / Gold
-= Historical Context
-
-Flink
-= Realtime State + Settlement 적용
-
-DynamoDB
-= 재생성 가능한 Realtime Read Model
-
-Decision Service
-= Forecast / Risk / Recommendation
+Generator = synthetic Historical world + Realtime customer traffic
+Backend / PostgreSQL = Operational Current Truth
+Transactional Outbox = DB transaction과 Event publish 경계
+Bronze = Event History / Reconciliation / Replay Source
+Silver = Canonical Atomic Business Facts
+Reference Snapshot = Historical Gold용 Master Data
+Gold = Historical Baseline / Analytics
+Flink = Realtime State + Correctness State + Settlement 적용
+DynamoDB = 재생성 가능한 Realtime Read Model
+Decision Service = Forecast / Risk / Recommendation
 ```
 
 ## 4. Generator 규칙
@@ -92,6 +76,7 @@ Decision Service
 - mutation service가 외부 publisher를 직접 호출하지 않는다.
 - Outbox delivery는 at-least-once이며 exactly-once를 주장하지 않는다.
 - downstream dedup identity는 `event_id`다.
+- PostgreSQL Operational Truth라는 이유만으로 Data Platform 5분 Reconciliation source로 사용하지 않는다.
 
 ## 6. Event Contract 규칙
 
@@ -117,12 +102,7 @@ purchase_order_created
 inventory_received
 ```
 
-`source`:
-
-```text
-historical-generator
-backend
-```
+`source`는 `historical-generator` 또는 `backend`다.
 
 `ingested_at`은 EventEnvelope field가 아니라 Data Platform ingestion metadata다.
 
@@ -131,20 +111,11 @@ Decimal quantity를 binary float로 바꾸지 않는다.
 ## 7. Ordering 규칙
 
 ```text
-event_id
-= duplicate identity
-
-store_id + ingredient_id
-= Inventory stream
-
-inventory_sequence
-= Inventory mutation order
-
-purchase_order_id
-= PO stream
-
-purchase_order_sequence
-= PO lifecycle order
+event_id = duplicate identity
+store_id + ingredient_id = Inventory stream
+inventory_sequence = Inventory mutation order
+purchase_order_id = PO stream
+purchase_order_sequence = PO lifecycle order
 ```
 
 Transport arrival order를 Business Order로 가정하지 않는다.
@@ -181,7 +152,7 @@ inventory_received
 
 Event Contract에 없는 synthetic ID/status/item_count를 필요성 없이 canonical field로 추가하지 않는다.
 
-## 9. Realtime / Settlement 규칙
+## 9. Realtime / Reconciliation / Settlement 규칙
 
 Inventory grain:
 
@@ -200,13 +171,37 @@ recent_consumption_quantity_1h
 5분 Reconciliation:
 
 ```text
-PostgreSQL authoritative inventory
-→ Settlement Kinesis
-→ Flink
-→ DynamoDB
+S3 Bronze
++
+Flink processing/state metadata
+→ closed window / processing accounting / sequence continuity 검사
+→ PASS / FAIL
 ```
 
-Reconciliation Job이 DynamoDB를 직접 수정하지 않는다.
+- PASS는 정상 감사 결과이며 Settlement를 무조건 발생시키지 않는다.
+- FAIL이면 영향 key/range만 Targeted Bronze query로 재계산한다.
+- PostgreSQL inventory를 5분 Settlement source로 사용하지 않는다.
+
+FAIL correction:
+
+```text
+Targeted Bronze recalculation
+→ safe settled_sequence
+→ correct settled_quantity
+→ Settlement Kinesis
+→ Flink
+→ DynamoDB correction
+```
+
+유지할 Settlement state:
+
+```text
+settled_sequence
+settled_quantity
+settlement_version
+settled_at
+reconciliation_run_id
+```
 
 Projection:
 
@@ -216,17 +211,36 @@ current_quantity_projection
 + valid contiguous live delta after settled_sequence
 ```
 
-Settlement 이전 live delta를 무조건 다시 적용하지 않는다.
+Reconciliation/Batch가 DynamoDB를 직접 수정하지 않는다. Flink를 Realtime Projection writer로 유지한다.
 
 ## 10. Gold / Decision 규칙
 
-Gold는 Historical Baseline/Analytics다.
+Gold Historical Batch:
+
+```text
+PostgreSQL Master
+→ S3 Reference Snapshot
+
+Silver + Reference Snapshot
+→ Gold
+```
+
+운영 PostgreSQL을 Silver→Gold에서 매번 직접 대량 JOIN하지 않는다.
+
+Cold Start:
 
 ```text
 STORE → AREA → COHORT → REALTIME_ONLY
 ```
 
-Forecast/Risk/Recommendation은 Decision Service가 최신 Realtime State + Gold + PostgreSQL Current를 조합해 계산한다.
+Current Decision:
+
+```text
+Realtime State + Gold + PostgreSQL Current
+→ Forecast / Risk / Recommendation
+```
+
+PostgreSQL Current는 Supplier/Lead Time/Reorder Policy/Outstanding PO/Current Recipe 등의 현재 운영정보를 제공할 수 있다.
 
 Batch와 Flink에서 동일 최종 Decision Logic을 각각 구현하지 않는다.
 
@@ -243,6 +257,7 @@ Ingredient Risk가 authoritative하며 Menu 영향은 current Recipe로 연결�
 - 새로운 DB/cache/search service
 - 자동 PO 실행
 - 범용 WMS/ERP 기능
+- 새로운 Reconciliation/Settlement field 또는 schema
 
 실제 두 개 이상의 구현이 존재하는 경계에서만 abstraction을 만든다.
 
@@ -255,6 +270,7 @@ Ingredient Risk가 authoritative하며 Menu 영향은 current Recipe로 연결�
 - 문서 변경 시 링크와 current code/contract의 일치 여부를 확인한다.
 - Storage/Partition/Key 변경은 `data-platform-storage-layout.md`도 갱신한다.
 - Event Contract 변경은 producer/consumer/test/docs를 함께 확인한다.
+- 기존 schema를 바꾸기 전 기존 필드로 해결할 수 없는 correctness 근거를 먼저 제시한다.
 
 ## 13. 작업 절차
 

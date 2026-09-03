@@ -33,8 +33,6 @@ FastAPI Backend API 호출
 
 ## 현재 Data Platform 경계
 
-이전의 `[Data Platform TBD]` 단계는 종료되었다.
-
 현재 Target:
 
 ```text
@@ -42,18 +40,27 @@ Backend → Outbox → Publisher → Realtime Kinesis
                            ├─→ Firehose → S3 Bronze
                            └─→ Flink → DynamoDB Realtime State
 
+S3 Bronze + Flink processing/state metadata
+→ 5분 Reconciliation
+→ PASS / FAIL
+→ FAIL이면 Targeted Bronze recalculation
+→ Settlement Kinesis
+→ Flink correction
+
 Historical events.jsonl
 → Historical Bronze
 → Silver
-→ Gold Baseline
 
-PostgreSQL Inventory
-→ 5분 Reconciliation
-→ Settlement Kinesis
-→ Flink
+PostgreSQL Master
+→ S3 Reference Snapshot
+
+Silver + Reference Snapshot
+→ Gold Baseline
 ```
 
 Generator는 이 Data Platform을 직접 구현하지 않는다.
+
+PostgreSQL은 Backend Operational DB와 Current Decision Data 역할을 유지하지만 5분 Reconciliation의 Settlement source가 아니다.
 
 ## Historical Publish Contract
 

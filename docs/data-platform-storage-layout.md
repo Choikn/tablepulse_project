@@ -16,7 +16,7 @@ DynamoDB
 → Flink가 유지하는 Realtime Current Read Model
 
 S3 Bronze
-→ Event History / Replay Source
+→ Event History / Reconciliation / Replay Source
 
 S3 Silver
 → Canonical Business Fact History
@@ -88,8 +88,6 @@ s3://<lake-bucket>/
 
 ## 4. Realtime Bronze
 
-Realtime Event:
-
 ```text
 Backend Outbox
 → Realtime Kinesis
@@ -107,6 +105,8 @@ year=YYYY/month=MM/day=DD/hour=HH/
 ```
 
 `source=realtime`은 S3 storage 분류이고 EventEnvelope의 `source="backend"`와 다른 개념이다.
+
+Realtime Bronze는 replay뿐 아니라 5분 Reconciliation에서 Flink 처리 상태와 비교하는 durable input이다.
 
 ## 5. Historical Bronze
 
@@ -147,6 +147,8 @@ PostgreSQL Master
 → Gold Batch
 ```
 
+Gold Batch가 운영 PostgreSQL을 매번 직접 대량 JOIN하지 않는다.
+
 MVP에서는 Historical 기간 동안 Master Data가 변하지 않는다고 가정하므로 하나의 일관된 snapshot으로 해당 기간을 해석할 수 있다.
 
 정확한 dataset 이름/versioning은 Reference Snapshot 구현 시 확정한다. 아직 고정되지 않은 `snapshot_id`, `valid_from` 같은 필드를 이 문서에서 임의로 contract화하지 않는다.
@@ -173,8 +175,6 @@ Athena
 
 Iceberg physical object path 자체를 Business Contract로 사용하지 않는다.
 
-Partition transform은 실제 Query Pattern과 Event Time을 보고 결정한다. 구현 전 후보를 확정값처럼 문서에 고정하지 않는다.
-
 ## 8. Gold
 
 Gold에는 Historical Baseline / Analytics를 저장한다.
@@ -183,21 +183,18 @@ Gold에는 Historical Baseline / Analytics를 저장한다.
 store_ingredient_consumption_baseline
 area_ingredient_consumption_baseline
 cohort_ingredient_consumption_baseline
-
 store_menu_sales_baseline
 area_menu_sales_baseline
 cohort_menu_sales_baseline
 ```
 
-**Settlement Current State를 Gold에 저장하지 않는다.** Settlement는 Realtime correction input이며 Kinesis를 통해 Flink에 전달된다. 장기 감사 이력만 필요하면 `ops/settlement_history/`에 기록한다.
+**Settlement Current State를 Gold에 저장하지 않는다.** Gold 생성과 Settlement correction은 별도 책임이다. Settlement 장기 감사 이력만 `ops/settlement_history/`에 기록한다.
 
 ## 9. DynamoDB
 
 DynamoDB는 Event History가 아니라 Realtime Current State를 저장한다.
 
-### Inventory State
-
-Grain:
+Inventory grain:
 
 ```text
 store_id + ingredient_id
@@ -223,25 +220,9 @@ settlement_version
 provisional_updated_at
 ```
 
-별도의 DynamoDB `SETTLEMENT#...` item을 기본 설계로 두지 않는다. Live Event와 Settlement를 Flink가 같은 keyed state에 적용한 뒤 같은 Inventory Read Model을 갱신한다.
+별도의 DynamoDB `SETTLEMENT#...` item을 기본 설계로 두지 않는다.
 
-### Store Sales State
-
-Grain:
-
-```text
-store_id
-```
-
-### Store Menu Sales State
-
-Grain:
-
-```text
-store_id + menu_id
-```
-
-정확한 State JSON은 [`data-processing/04-realtime-processing.md`](data-processing/04-realtime-processing.md)를 따른다.
+Reconciliation용 최근 Flink window metadata는 별도 logical item/key로 유지할 수 있으며 상세 기준은 `data-processing/04-realtime-processing.md`와 Linear TRE-29를 따른다.
 
 ## 10. Settlement Stream
 
@@ -249,10 +230,14 @@ Settlement는 S3 partition이 아니라 별도 Kinesis Stream으로 전달한다
 
 ```text
 5분 Reconciliation
-→ Settlement Kinesis
-→ Flink
-→ DynamoDB inventory_realtime_state
+→ PASS: Ops 결과 기록
+→ FAIL: Targeted Bronze recalculation
+       → Settlement Kinesis
+       → Flink
+       → DynamoDB inventory_realtime_state correction
 ```
+
+Settlement는 5분마다 무조건 발생하지 않는다.
 
 권장 partition key:
 
