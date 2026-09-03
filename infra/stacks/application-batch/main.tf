@@ -2,8 +2,137 @@ data "terraform_remote_state" "foundation" {
   backend = "s3"
 
   config = {
-    bucket = "tablepulse-tfstate-827913617635"
-    key    = "tablepulse/dev/foundation/terraform.tfstate"
-    region = "ca-central-1"
+    bucket = var.state_bucket_name
+    key    = "${var.project_name}/${var.environment}/foundation/terraform.tfstate"
+    region = var.aws_region
   }
+}
+
+data "terraform_remote_state" "realtime" {
+  backend = "s3"
+
+  config = {
+    bucket = var.state_bucket_name
+    key    = "${var.project_name}/${var.environment}/realtime/terraform.tfstate"
+    region = var.aws_region
+  }
+}
+
+data "aws_caller_identity" "current" {}
+
+data "aws_partition" "current" {}
+
+locals {
+  lake_bucket_name            = data.terraform_remote_state.realtime.outputs.lake_bucket_name
+  lake_bucket_arn             = data.terraform_remote_state.realtime.outputs.lake_bucket_arn
+  glue_database_name          = "${var.project_name}_${var.environment}_lake"
+  athena_workgroup_name       = "${var.project_name}-${var.environment}-batch"
+  athena_query_results_prefix = "system/athena-query-results/"
+  athena_query_results_uri    = "s3://${local.lake_bucket_name}/${local.athena_query_results_prefix}"
+}
+
+resource "aws_glue_catalog_database" "lake" {
+  name        = local.glue_database_name
+  description = "TABLEPULSE shared lake catalog for Historical and periodic batch workloads"
+}
+
+resource "aws_athena_workgroup" "batch" {
+  name        = local.athena_workgroup_name
+  description = "TABLEPULSE Historical smoke and periodic batch queries"
+  state       = "ENABLED"
+
+  configuration {
+    enforce_workgroup_configuration    = true
+    publish_cloudwatch_metrics_enabled = true
+
+    result_configuration {
+      output_location = local.athena_query_results_uri
+
+      encryption_configuration {
+        encryption_option = "SSE_S3"
+      }
+    }
+  }
+}
+
+resource "aws_iam_policy" "batch_lake_execution" {
+  name        = "${var.project_name}-${var.environment}-batch-lake-execution"
+  description = "Minimum lake, Glue and Athena permissions for TABLEPULSE batch execution"
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ListLakePrefixes"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = local.lake_bucket_arn
+        Condition = {
+          StringLike = {
+            "s3:prefix" = [
+              "bronze/*",
+              "silver/*",
+              "gold/*",
+              "ops/*",
+              "system/athena-query-results/*"
+            ]
+          }
+        }
+      },
+      {
+        Sid      = "ReadBronze"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = "${local.lake_bucket_arn}/bronze/*"
+      },
+      {
+        Sid    = "WriteBatchProductsAndAthenaResults"
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:DeleteObject"
+        ]
+        Resource = [
+          "${local.lake_bucket_arn}/silver/*",
+          "${local.lake_bucket_arn}/gold/*",
+          "${local.lake_bucket_arn}/ops/*",
+          "${local.lake_bucket_arn}/system/athena-query-results/*"
+        ]
+      },
+      {
+        Sid    = "GlueCatalogAccess"
+        Effect = "Allow"
+        Action = [
+          "glue:GetDatabase",
+          "glue:GetDatabases",
+          "glue:CreateTable",
+          "glue:UpdateTable",
+          "glue:DeleteTable",
+          "glue:GetTable",
+          "glue:GetTables",
+          "glue:GetPartitions",
+          "glue:BatchCreatePartition",
+          "glue:BatchDeletePartition",
+          "glue:BatchGetPartition"
+        ]
+        Resource = [
+          "arn:${data.aws_partition.current.partition}:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:catalog",
+          aws_glue_catalog_database.lake.arn,
+          "arn:${data.aws_partition.current.partition}:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:table/${aws_glue_catalog_database.lake.name}/*"
+        ]
+      },
+      {
+        Sid    = "AthenaBatchWorkgroup"
+        Effect = "Allow"
+        Action = [
+          "athena:StartQueryExecution",
+          "athena:GetQueryExecution",
+          "athena:GetQueryResults",
+          "athena:StopQueryExecution"
+        ]
+        Resource = aws_athena_workgroup.batch.arn
+      }
+    ]
+  })
 }
