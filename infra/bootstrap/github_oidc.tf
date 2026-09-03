@@ -1,18 +1,28 @@
 # ---------------------------------------------------------------------------
 # GitHub Actions OIDC (TRE-33)
 #
-# PR CI(.github/workflows/ci.yml)가 장기 AWS Access Key 없이
-# `terraform plan`을 실행할 수 있도록 GitHub OIDC Provider + IAM Role을 만든다.
+# PR CI에서 장기 AWS Access Key 없이 Terraform Plan을 실행한다.
 #
-# 계정당 1회만 적용한다. 팀원 누구든 아래 순서로 로컬에서 실행하면 된다.
+# bootstrap은 계정당 1회만 적용한다.
 #
 #   cd infra/bootstrap
 #   terraform init
 #   terraform apply
 #
 # apply 후 출력되는 github_actions_ci_role_arn 값을
-# GitHub repo > Settings > Secrets and variables > Actions > Variables 에
-# AWS_CI_ROLE_ARN 이름으로 등록해야 workflow에서 참조할 수 있다.
+# GitHub Repository
+#   Settings
+#   → Secrets and variables
+#   → Actions
+#   → Variables
+#
+# AWS_CI_ROLE_ARN 이름으로 등록한다.
+#
+# 이 Role 하나를 다음 Terraform Stack의 PR Plan에서 공통 사용한다.
+#
+# - foundation
+# - realtime
+# - application-batch
 # ---------------------------------------------------------------------------
 
 variable "github_org" {
@@ -27,10 +37,6 @@ variable "github_repo" {
   default     = "tablepulse"
 }
 
-# 2026-07-15 이후 생성/변경된 리포지토리는 GitHub가 OIDC sub claim에
-# 이름이 아닌 불변 ID(owner_id/repo_id)를 포함시켜 발급한다
-# (리포/조직명이 재사용돼도 예전 이름으로 토큰이 위조되지 않도록 하는 보안 강화).
-# `gh api repos/${github_org}/${github_repo} --jq "{repo_id: .id, owner_id: .owner.id}"` 로 조회.
 variable "github_org_id" {
   description = "GitHub organization의 불변 숫자 ID (OIDC sub claim 검증용)"
   type        = string
@@ -43,14 +49,14 @@ variable "github_repo_id" {
   default     = "1349404686"
 }
 
-# AWS는 더 이상 thumbprint로 IdP 인증서를 검증하지 않고 자체 신뢰 CA 목록으로 검증한다.
-# thumbprint_list는 (Terraform AWS Provider >= 5.81) 생략 가능하다.
+# GitHub Actions OIDC Provider는 AWS Account당 하나만 생성한다.
 resource "aws_iam_openid_connect_provider" "github_actions" {
   url            = "https://token.actions.githubusercontent.com"
   client_id_list = ["sts.amazonaws.com"]
 }
 
-# main으로 향하는 Pull Request에서 실행되는 workflow만 이 Role을 맡을 수 있다.
+# main을 대상으로 하는 Pull Request의 GitHub Actions만
+# Terraform Plan Role을 Assume할 수 있다.
 data "aws_iam_policy_document" "github_actions_trust" {
   statement {
     effect  = "Allow"
@@ -70,6 +76,7 @@ data "aws_iam_policy_document" "github_actions_trust" {
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
+
       values = [
         "repo:${var.github_org}@${var.github_org_id}/${var.github_repo}@${var.github_repo_id}:pull_request",
       ]
@@ -82,20 +89,30 @@ resource "aws_iam_role" "github_actions_ci" {
   assume_role_policy = data.aws_iam_policy_document.github_actions_trust.json
 }
 
-# read/plan 전용: AWS 관리형 ReadOnlyAccess만 부여한다 (apply 권한 없음).
+# Terraform Plan에서 AWS 리소스의 현재 상태를 조회하기 위한 권한.
+# Apply/Create/Update/Delete 용도가 아니다.
 resource "aws_iam_role_policy_attachment" "github_actions_ci_readonly" {
   role       = aws_iam_role.github_actions_ci.name
   policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 }
 
-# ReadOnlyAccess에는 없는, `terraform plan` 실행에 필요한 최소 쓰기 권한.
-# - S3 backend의 state 파일 읽기
-# - use_lockfile(S3 native lock)이 plan 중 생성/해제하는 .tflock 오브젝트 쓰기/삭제
+# Terraform Backend 접근 권한.
+#
+# foundation / realtime / application-batch가 같은 Terraform State Bucket을
+# 사용하므로 Role 하나에서 전체 state key를 읽을 수 있게 한다.
+#
+# Plan 중 S3 native state lock(use_lockfile)이 .tflock 파일을
+# 생성/삭제하므로 해당 최소 쓰기 권한만 허용한다.
 data "aws_iam_policy_document" "github_actions_ci_state_access" {
   statement {
-    sid       = "TerraformStateRead"
-    effect    = "Allow"
-    actions   = ["s3:GetObject", "s3:ListBucket"]
+    sid    = "TerraformStateRead"
+    effect = "Allow"
+
+    actions = [
+      "s3:GetObject",
+      "s3:ListBucket",
+    ]
+
     resources = [
       aws_s3_bucket.terraform_state.arn,
       "${aws_s3_bucket.terraform_state.arn}/*",
@@ -103,10 +120,17 @@ data "aws_iam_policy_document" "github_actions_ci_state_access" {
   }
 
   statement {
-    sid       = "TerraformStateLockfile"
-    effect    = "Allow"
-    actions   = ["s3:PutObject", "s3:DeleteObject"]
-    resources = ["${aws_s3_bucket.terraform_state.arn}/*.tflock"]
+    sid    = "TerraformStateLockfile"
+    effect = "Allow"
+
+    actions = [
+      "s3:PutObject",
+      "s3:DeleteObject",
+    ]
+
+    resources = [
+      "${aws_s3_bucket.terraform_state.arn}/*.tflock",
+    ]
   }
 }
 
@@ -117,6 +141,6 @@ resource "aws_iam_role_policy" "github_actions_ci_state_access" {
 }
 
 output "github_actions_ci_role_arn" {
-  description = "GitHub Actions PR CI가 assume하는 IAM Role ARN (GitHub repo variable AWS_CI_ROLE_ARN에 등록)"
+  description = "GitHub Actions PR Terraform Plan Role ARN"
   value       = aws_iam_role.github_actions_ci.arn
 }

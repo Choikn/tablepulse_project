@@ -1,148 +1,185 @@
 name: CI
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-  
+    pull_request:
+        branches:
+            - main
+
+    push:
+        branches:
+            - main
+
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+    group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: true
 
 permissions:
-  contents: read
-  pull-requests: read
-  id-token: write
+    contents: read
+    pull-requests: read
+    id-token: write
 
 env:
-  AWS_REGION: ca-central-1
-  TF_VERSION: "1.11.0"
+    AWS_REGION: ca-central-1
+    TF_VERSION: "1.11.0"
 
 jobs:
-  changes:
-    name: Detect changed paths
-    runs-on: ubuntu-latest
-    outputs:
-      backend: ${{ steps.filter.outputs.backend }}
-      foundation: ${{ steps.filter.outputs.foundation }}
-      realtime: ${{ steps.filter.outputs.realtime }}
-      application-batch: ${{ steps.filter.outputs.application-batch }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    changes:
+        name: Detect changed paths
+        runs-on: ubuntu-latest
 
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        id: filter
-        with:
-          filters: |
-            backend:
-              - 'backend/**'
-              - 'contracts/**'
-            foundation:
-              - 'infra/stacks/foundation/**'
-              - 'infra/modules/**'
-            realtime:
-              - 'infra/stacks/realtime/**'
-              - 'infra/modules/**'
-            application-batch:
-              - 'infra/stacks/application-batch/**'
-              - 'infra/modules/**'
+        outputs:
+            backend: ${{ steps.filter.outputs.backend }}
+            foundation: ${{ steps.filter.outputs.foundation }}
+            realtime: ${{ steps.filter.outputs.realtime }}
+            application-batch: ${{ steps.filter.outputs.application-batch }}
 
-  backend-test:
-    name: Backend · test / lint
-    needs: changes
-    if: needs.changes.outputs.backend == 'true'
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+            - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
+              id: filter
+              with:
+                  filters: |
+                      backend:
+                        - 'backend/**'
+                        - 'contracts/**'
+
+                      foundation:
+                        - 'infra/stacks/foundation/**'
+                        - 'infra/modules/**'
+
+                      realtime:
+                        - 'infra/stacks/realtime/**'
+                        - 'infra/modules/**'
+
+                      application-batch:
+                        - 'infra/stacks/application-batch/**'
+                        - 'infra/modules/**'
+
+    backend-test:
+        name: Backend · test / lint
+        needs: changes
+
+        if: needs.changes.outputs.backend == 'true'
+
+        runs-on: ubuntu-latest
+
+        services:
+            postgres:
+                image: postgres:16-alpine
+
+                env:
+                    POSTGRES_DB: generator_d7a_test
+                    POSTGRES_USER: restaurant
+                    POSTGRES_PASSWORD: restaurant
+
+                ports:
+                    - 5432:5432
+
+                options: >-
+                    --health-cmd "pg_isready -U restaurant -d generator_d7a_test"
+                    --health-interval 3s
+                    --health-timeout 3s
+                    --health-retries 20
+
         env:
-          POSTGRES_DB: generator_d7a_test
-          POSTGRES_USER: restaurant
-          POSTGRES_PASSWORD: restaurant
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U restaurant -d generator_d7a_test"
-          --health-interval 3s
-          --health-timeout 3s
-          --health-retries 20
-    env:
-      TEST_DATABASE_URL: postgresql+psycopg://restaurant:restaurant@localhost:5432/generator_d7a_test
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            TEST_DATABASE_URL: postgresql+psycopg://restaurant:restaurant@localhost:5432/generator_d7a_test
 
-      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v3 (latest v3.x)
-        with:
-          version: "latest"
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Install dependencies
-        working-directory: backend
-        run: uv sync --dev
+            - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+              with:
+                  version: "latest"
 
-      - name: Ruff lint
-        working-directory: backend
-        run: uv run ruff check .
+            - name: Install dependencies
+              working-directory: backend
+              run: uv sync --dev
 
-      - name: Pytest (incl. postgres-marked tests)
-        working-directory: backend
-        run: uv run pytest -v
+            - name: Ruff lint
+              working-directory: backend
+              run: uv run ruff check .
 
-  terraform:
-    name: Terraform · ${{ matrix.stack }}
-    needs: changes
-    if: |
-      needs.changes.outputs.foundation == 'true' ||
-      needs.changes.outputs.realtime == 'true' ||
-      needs.changes.outputs.application-batch == 'true'
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        stack: [foundation, realtime, application-batch]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - name: Pytest
+              working-directory: backend
+              run: uv run pytest -v
 
-      - name: Resolve whether this stack changed
-        id: gate
-        run: |
-          case "${{ matrix.stack }}" in
-            foundation) changed="${{ needs.changes.outputs.foundation }}" ;;
-            realtime) changed="${{ needs.changes.outputs.realtime }}" ;;
-            application-batch) changed="${{ needs.changes.outputs.application-batch }}" ;;
-          esac
-          echo "run=$changed" >> "$GITHUB_OUTPUT"
+    terraform:
+        name: Terraform · ${{ matrix.stack }}
 
-      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
-        if: steps.gate.outputs.run == 'true'
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
+        needs: changes
 
-      # PR CI는 장기 Access Key 대신 GitHub OIDC로 발급받은 임시 자격증명만 사용한다.
-      # AWS_CI_ROLE_ARN은 infra/bootstrap의 github_oidc.tf로 생성된 Role ARN을
-      # 리포지토리 Settings > Secrets and variables > Actions > Variables 에 등록해야 한다.
-      - uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
-        if: steps.gate.outputs.run == 'true'
-        with:
-          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
+        # Terraform AWS Plan은 PR에서만 실행한다.
+        # main push에서는 PR Plan용 OIDC Role을 사용하지 않는다.
+        if: |
+            github.event_name == 'pull_request' &&
+            (
+              needs.changes.outputs.foundation == 'true' ||
+              needs.changes.outputs.realtime == 'true' ||
+              needs.changes.outputs.application-batch == 'true'
+            )
 
-      - name: terraform fmt -check
-        if: steps.gate.outputs.run == 'true'
-        working-directory: infra/stacks/${{ matrix.stack }}
-        run: terraform fmt -check -recursive
+        runs-on: ubuntu-latest
 
-      - name: terraform init
-        if: steps.gate.outputs.run == 'true'
-        working-directory: infra/stacks/${{ matrix.stack }}
-        run: terraform init -input=false
+        strategy:
+            fail-fast: false
 
-      - name: terraform validate
-        if: steps.gate.outputs.run == 'true'
-        working-directory: infra/stacks/${{ matrix.stack }}
-        run: terraform validate
+            matrix:
+                stack:
+                    - foundation
+                    - realtime
+                    - application-batch
 
-      - name: terraform plan
-        if: steps.gate.outputs.run == 'true'
-        working-directory: infra/stacks/${{ matrix.stack }}
-        run: terraform plan -input=false -no-color
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+            - name: Check whether stack changed
+              id: gate
+              shell: bash
+              run: |
+                  case "${{ matrix.stack }}" in
+                    foundation)
+                      changed="${{ needs.changes.outputs.foundation }}"
+                      ;;
+                    realtime)
+                      changed="${{ needs.changes.outputs.realtime }}"
+                      ;;
+                    application-batch)
+                      changed="${{ needs.changes.outputs.application-batch }}"
+                      ;;
+                  esac
+
+                  echo "run=$changed" >> "$GITHUB_OUTPUT"
+
+            - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+              if: steps.gate.outputs.run == 'true'
+              with:
+                  terraform_version: ${{ env.TF_VERSION }}
+                  terraform_wrapper: false
+
+            - name: Configure AWS credentials
+              if: steps.gate.outputs.run == 'true'
+              uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
+              with:
+                  role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
+                  aws-region: ${{ env.AWS_REGION }}
+
+            - name: Terraform fmt
+              if: steps.gate.outputs.run == 'true'
+              working-directory: infra/stacks/${{ matrix.stack }}
+              run: terraform fmt -check -recursive
+
+            - name: Terraform init
+              if: steps.gate.outputs.run == 'true'
+              working-directory: infra/stacks/${{ matrix.stack }}
+              run: terraform init -input=false
+
+            - name: Terraform validate
+              if: steps.gate.outputs.run == 'true'
+              working-directory: infra/stacks/${{ matrix.stack }}
+              run: terraform validate
+
+            - name: Terraform plan
+              if: steps.gate.outputs.run == 'true'
+              working-directory: infra/stacks/${{ matrix.stack }}
+              run: terraform plan -input=false -no-color
