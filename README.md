@@ -169,13 +169,18 @@ GitHub = HOW / Technical Source of Truth
 - Historical Simulator / Snapshot
 - FastAPI Operational Backend
 - PostgreSQL / Transactional Outbox
+- Outbox Worker → Kinesis → Firehose → S3 Bronze (선택적 AWS Compose E2E)
 - shared Restaurant Event Contract
 - Historical Bronze uploader
 - Docker Compose local E2E
 
+로컬 Compose는 기본적으로 Outbox Event를 Docker volume의 JSONL로 publish한다.
+AWS Kinesis → Firehose → S3 Bronze 검증은
+[`backend/README.md`](backend/README.md)의 `docker-compose.kinesis.yml` override
+절차를 사용한다. AWS credential은 repository에 저장하지 않는다.
+
 진행 중 또는 다음 구현 대상:
 
-- Kinesis / Firehose Realtime Bronze
 - Managed Flink Realtime State
 - Bronze ↔ Flink 5분 Reconciliation + Targeted Settlement
 - Silver / Gold Batch + Reference Snapshot

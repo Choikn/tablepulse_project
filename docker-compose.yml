@@ -72,8 +72,14 @@ services:
     command: ["--poll-interval", "0.25"]
     environment:
       DATABASE_URL: postgresql+psycopg://restaurant:restaurant@postgres:5432/restaurant
-      EVENT_PUBLISHER: file
+      EVENT_PUBLISHER: ${EVENT_PUBLISHER:-file}
       EVENT_LOG_FILE: /runtime/events/events.jsonl
+      KINESIS_STREAM_NAME: ${KINESIS_STREAM_NAME:-}
+      AWS_REGION: ${AWS_REGION:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       OUTBOX_WORKER_ID: local-postgres-outbox-worker
       LOG_LEVEL: INFO
     volumes:

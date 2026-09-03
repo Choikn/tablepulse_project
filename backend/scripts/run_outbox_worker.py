@@ -15,7 +15,11 @@ def main() -> None:
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
     from backend.app.db import DatabaseSettings, create_session_factory
-    from backend.app.events import FileEventPublisher, InMemoryEventPublisher
+    from backend.app.events import (
+        FileEventPublisher,
+        InMemoryEventPublisher,
+        KinesisEventPublisher,
+    )
     from backend.app.logging_utils import configure_console_logging
     from backend.app.outbox_worker import OutboxWorker
 
@@ -38,8 +42,19 @@ def main() -> None:
         publisher = FileEventPublisher(Path(event_log_file))
     elif publisher_kind == "memory":
         publisher = InMemoryEventPublisher()
+    elif publisher_kind == "kinesis":
+        stream_name = os.getenv("KINESIS_STREAM_NAME")
+        if not stream_name:
+            parser.error("KINESIS_STREAM_NAME is required when EVENT_PUBLISHER=kinesis")
+        import boto3
+
+        region_name = os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION")
+        client_kwargs = {"region_name": region_name} if region_name else {}
+        publisher = KinesisEventPublisher(
+            boto3.client("kinesis", **client_kwargs), stream_name
+        )
     else:
-        parser.error("EVENT_PUBLISHER must be 'file' or 'memory'")
+        parser.error("EVENT_PUBLISHER must be 'file', 'kinesis', or 'memory'")
 
     worker = OutboxWorker(
         create_session_factory(DatabaseSettings.from_env().database_url),

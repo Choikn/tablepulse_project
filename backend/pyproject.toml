@@ -5,6 +5,7 @@ description = "Restaurant operational FastAPI backend"
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.14",
+    "boto3>=1.43.80",
     "fastapi[standard]>=0.115.0",
     "psycopg[binary]>=3.2",
     "restaurant-contract",

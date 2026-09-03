@@ -160,6 +160,38 @@ cd backend
 uv run python scripts/verify_postgres_e2e.py
 ```
 
+### Kinesis Publisher local verification
+
+기본 Compose의 Outbox Worker는 안전한 로컬 검증을 위해 `file` publisher를
+사용한다. AWS Kinesis → Firehose → S3 Bronze 경로를 확인할 때만 선택적
+Compose override를 사용한다.
+
+```bash
+KINESIS_STREAM_NAME=tablepulse-restaurant-events \
+AWS_REGION=ca-central-1 \
+AWS_CONFIG_DIR="$HOME/.aws" \
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.kinesis.yml \
+  up --build -d --force-recreate outbox-worker
+```
+
+`AWS_CONFIG_DIR`은 host의 AWS profile/config directory이며 credential 자체를
+repository나 Compose file에 저장하지 않는다. Worker는 boto3 default credential
+chain을 사용한다.
+
+```text
+Outbox canonical payload
+→ Outbox Worker
+→ KinesisEventPublisher
+→ Kinesis record (Canonical Event + ingested_at)
+→ Firehose → S3 Bronze
+```
+
+`ingested_at`은 Outbox JSONB에 저장하지 않는다. Worker가 Kinesis record를
+생성하는 시점에 UTC로 추가하고, `event_id` 및 `source=backend`는 그대로
+보존한다.
+
 ## 주요 API
 
 | Endpoint | 역할 |

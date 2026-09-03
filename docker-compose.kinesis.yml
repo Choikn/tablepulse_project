@@ -1,0 +1,10 @@
+services:
+  outbox-worker:
+    environment:
+      EVENT_PUBLISHER: kinesis
+      KINESIS_STREAM_NAME: ${KINESIS_STREAM_NAME:?KINESIS_STREAM_NAME is required}
+      AWS_REGION: ${AWS_REGION:?AWS_REGION is required}
+      AWS_PROFILE: ${AWS_PROFILE:-default}
+      AWS_SDK_LOAD_CONFIG: "1"
+    volumes:
+      - ${AWS_CONFIG_DIR:?AWS_CONFIG_DIR must point to the host AWS config directory}:/root/.aws:ro
