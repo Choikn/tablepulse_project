@@ -5,7 +5,6 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/app/backend/.venv/bin:$PATH" \
-    MASTER_DATA_DIR=/data/master \
     SNAPSHOT_PATH=/data/snapshot/snapshot.json \
     RUNTIME_STATE_PATH=/data/runtime/runtime_state.json \
     BOOTSTRAP_MODE=if_empty \

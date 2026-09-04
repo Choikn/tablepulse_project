@@ -67,6 +67,10 @@ class PostgresOperationalReadService:
                 "PostgreSQL operational state is not bootstrapped"
             )
 
+    def master_data_for_realtime(self) -> BackendMasterData:
+        """Return the PostgreSQL-sourced Stable Master Data used by this runtime."""
+        return self._master_data
+
     def inventory_for(self, store_id: str) -> tuple[InventoryItemView, ...]:
         with self._session_factory() as session:
             self._validate_store(session, store_id)

@@ -12,7 +12,6 @@ from app.domains.restaurant.models import RestaurantMasterData
 from app.domains.restaurant.procurement import (
     ReorderPolicy,
     load_reorder_policies,
-    load_supplier_lead_time_policies,
 )
 from scripts.generate_restaurant_seeds import DEFAULT_AS_OF, generate_restaurant_seeds
 
@@ -26,7 +25,6 @@ SEED_FILE_NAMES = (
     "suppliers.json",
     "initial_inventory.json",
     "reorder_policies.json",
-    "supplier_lead_times.json",
 )
 
 
@@ -72,12 +70,9 @@ def test_generator_output_loads_and_operational_rows_match_active_menu_boms(
     master_data = load_restaurant_master_data(output)
     inventory_items = load_initial_inventory(output / "initial_inventory.json")
     reorder_policies = load_reorder_policies(output / "reorder_policies.json")
-    lead_times = load_supplier_lead_time_policies(output / "supplier_lead_times.json")
     InventoryState.from_initial_inventory(master_data, inventory_items)
 
-    assert {policy.supplier_id for policy in lead_times} == {
-        supplier.supplier_id for supplier in master_data.suppliers
-    }
+    assert all(supplier.lead_time_days >= 0 for supplier in master_data.suppliers)
     assert _store_ingredient_pairs(inventory_items) == _store_ingredient_pairs(
         reorder_policies
     )

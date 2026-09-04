@@ -52,7 +52,7 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
         self._run_id = run_id
         self._lead_time_days = {
             item.supplier_id: item.lead_time_days
-            for item in master_data.supplier_lead_times
+            for item in master_data.suppliers
         }
 
     def create_order(

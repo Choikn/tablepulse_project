@@ -23,7 +23,6 @@ from app.domains.restaurant.master_data import (
 from app.domains.restaurant.procurement import (
     ProcurementProcessor,
     load_reorder_policies,
-    load_supplier_lead_time_policies,
 )
 from app.domains.restaurant.profile import (
     create_menu_demand_profile,
@@ -169,7 +168,6 @@ def _create_simulator(
             master_data,
             inventory,
             load_reorder_policies(seed_dir / "reorder_policies.json"),
-            load_supplier_lead_time_policies(seed_dir / "supplier_lead_times.json"),
             rng,
             lead_time_delay=scenario,
         ),

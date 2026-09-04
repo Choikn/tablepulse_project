@@ -16,6 +16,14 @@ from backend.app.schemas import (
     OrderResponse,
     PurchaseOrderResponse,
     PurchaseOrdersResponse,
+    RealtimeAreaResponse,
+    RealtimeIngredientResponse,
+    RealtimeMasterDataResponse,
+    RealtimeMenuResponse,
+    RealtimeRecipeResponse,
+    RealtimeStoreMenuResponse,
+    RealtimeStoreResponse,
+    RealtimeSupplierResponse,
     ReceiptResponse,
 )
 from backend.app.service import OperationalStateService
@@ -27,6 +35,83 @@ def create_router(
 ) -> APIRouter:
     router = APIRouter(tags=["store operations"])
     errors = {404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}}
+
+    @router.get(
+        "/realtime/master-data",
+        response_model=RealtimeMasterDataResponse,
+        summary="Read Stable Master Data for Realtime Producer startup",
+    )
+    def realtime_master_data() -> RealtimeMasterDataResponse:
+        master_data = service.master_data_for_realtime()
+        return RealtimeMasterDataResponse(
+            areas=[
+                RealtimeAreaResponse(
+                    area_id=str(item["area_id"]),
+                    region=str(item["region"]),
+                    district=str(item["district"]),
+                    commercial_type=str(item["commercial_type"]),
+                    weekday_demand_index=float(item["weekday_demand_index"]),
+                    weekend_demand_index=float(item["weekend_demand_index"]),
+                    lunch_demand_index=float(item["lunch_demand_index"]),
+                    dinner_demand_index=float(item["dinner_demand_index"]),
+                )
+                for item in master_data.areas
+            ],
+            stores=[
+                RealtimeStoreResponse(
+                    store_id=item.store_id,
+                    name=item.name,
+                    area_id=item.area_id,
+                    store_size=item.store_size,
+                    seat_count=item.seat_count,
+                    opened_at=item.opened_at,
+                    is_active=item.is_active,
+                )
+                for item in master_data.stores
+            ],
+            menus=[
+                RealtimeMenuResponse(
+                    menu_id=item.menu_id,
+                    name=item.name,
+                    category=item.category,
+                )
+                for item in master_data.menus
+            ],
+            store_menus=[
+                RealtimeStoreMenuResponse(
+                    store_id=item.store_id,
+                    menu_id=item.menu_id,
+                    unit_price=item.unit_price,
+                    is_active=item.is_active,
+                )
+                for item in master_data.store_menus
+            ],
+            suppliers=[
+                RealtimeSupplierResponse(
+                    supplier_id=item.supplier_id,
+                    name=item.name,
+                    lead_time_days=item.lead_time_days,
+                )
+                for item in master_data.suppliers
+            ],
+            ingredients=[
+                RealtimeIngredientResponse(
+                    ingredient_id=item.ingredient_id,
+                    name=item.name,
+                    unit=item.unit,
+                    supplier_id=item.supplier_id,
+                )
+                for item in master_data.ingredients
+            ],
+            recipes=[
+                RealtimeRecipeResponse(
+                    menu_id=item.menu_id,
+                    ingredient_id=item.ingredient_id,
+                    quantity=str(item.quantity),
+                )
+                for item in master_data.recipes
+            ],
+        )
 
     @router.get(
         "/stores/{store_id}/inventory",

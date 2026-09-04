@@ -1,8 +1,11 @@
-"""Create the D7-A PostgreSQL operational schema.
+"""Create the complete TABLEPULSE PostgreSQL operational schema.
 
-Revision ID: 20260827_01
+Revision ID: 20260904_01
 Revises:
-Create Date: 2026-08-27
+Create Date: 2026-09-04
+
+This is the development baseline migration. It intentionally contains the
+current final schema rather than preserving pre-release migration history.
 """
 
 from __future__ import annotations
@@ -12,13 +15,79 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
-revision = "20260827_01"
+revision = "20260904_01"
 down_revision = None
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
+    # Stable master data
+    op.create_table(
+        "areas",
+        sa.Column("area_id", sa.String(length=100), primary_key=True),
+        sa.Column("region", sa.String(length=100), nullable=False),
+        sa.Column("district", sa.String(length=100), nullable=False),
+        sa.Column("commercial_type", sa.String(length=100), nullable=False),
+        sa.Column("weekday_demand_index", sa.Numeric(), nullable=False),
+        sa.Column("weekend_demand_index", sa.Numeric(), nullable=False),
+        sa.Column("lunch_demand_index", sa.Numeric(), nullable=False),
+        sa.Column("dinner_demand_index", sa.Numeric(), nullable=False),
+    )
+    op.create_table(
+        "suppliers",
+        sa.Column("supplier_id", sa.String(length=100), primary_key=True),
+        sa.Column("name", sa.String(length=255), nullable=False),
+        sa.Column("lead_time_days", sa.Integer(), nullable=False),
+    )
+    op.create_table(
+        "menus",
+        sa.Column("menu_id", sa.String(length=100), primary_key=True),
+        sa.Column("name", sa.String(length=255), nullable=False),
+        sa.Column("category", sa.String(length=100), nullable=False),
+    )
+    op.create_table(
+        "stores",
+        sa.Column("store_id", sa.String(length=100), primary_key=True),
+        sa.Column("name", sa.String(length=255), nullable=False),
+        sa.Column("area_id", sa.String(length=100), nullable=False),
+        sa.Column("store_size", sa.String(length=30), nullable=False),
+        sa.Column("seat_count", sa.Integer(), nullable=False),
+        sa.Column("opened_at", sa.Date(), nullable=False),
+        sa.Column("is_active", sa.Boolean(), nullable=False),
+        sa.ForeignKeyConstraint(["area_id"], ["areas.area_id"]),
+    )
+    op.create_index("ix_stores_area_id", "stores", ["area_id"])
+    op.create_table(
+        "ingredients",
+        sa.Column("ingredient_id", sa.String(length=100), primary_key=True),
+        sa.Column("name", sa.String(length=255), nullable=False),
+        sa.Column("unit", sa.String(length=30), nullable=False),
+        sa.Column("supplier_id", sa.String(length=100), nullable=False),
+        sa.ForeignKeyConstraint(["supplier_id"], ["suppliers.supplier_id"]),
+    )
+    op.create_index("ix_ingredients_supplier_id", "ingredients", ["supplier_id"])
+    op.create_table(
+        "store_menus",
+        sa.Column("store_id", sa.String(length=100), nullable=False),
+        sa.Column("menu_id", sa.String(length=100), nullable=False),
+        sa.Column("unit_price", sa.Integer(), nullable=False),
+        sa.Column("is_active", sa.Boolean(), nullable=False),
+        sa.ForeignKeyConstraint(["store_id"], ["stores.store_id"]),
+        sa.ForeignKeyConstraint(["menu_id"], ["menus.menu_id"]),
+        sa.PrimaryKeyConstraint("store_id", "menu_id"),
+    )
+    op.create_table(
+        "recipes",
+        sa.Column("menu_id", sa.String(length=100), nullable=False),
+        sa.Column("ingredient_id", sa.String(length=100), nullable=False),
+        sa.Column("quantity", sa.Numeric(), nullable=False),
+        sa.ForeignKeyConstraint(["menu_id"], ["menus.menu_id"]),
+        sa.ForeignKeyConstraint(["ingredient_id"], ["ingredients.ingredient_id"]),
+        sa.PrimaryKeyConstraint("menu_id", "ingredient_id"),
+    )
+
+    # Bootstrap state and operational inventory
     op.create_table(
         "bootstrap_metadata",
         sa.Column("bootstrap_key", sa.String(length=100), primary_key=True),
@@ -37,6 +106,11 @@ def upgrade() -> None:
             "status IN ('INITIALIZED', 'NOT_INITIALIZED')",
             name="ck_store_operational_status_status",
         ),
+        sa.ForeignKeyConstraint(
+            ["store_id"],
+            ["stores.store_id"],
+            name="fk_store_operational_status_store",
+        ),
     )
     op.create_table(
         "inventory",
@@ -44,7 +118,16 @@ def upgrade() -> None:
         sa.Column("ingredient_id", sa.String(length=100), primary_key=True),
         sa.Column("quantity", sa.Numeric(), nullable=False),
         sa.Column("unit", sa.String(length=30), nullable=False),
+        sa.Column("version", sa.Integer(), nullable=False, server_default="0"),
         sa.CheckConstraint("quantity >= 0", name="ck_inventory_non_negative_quantity"),
+        sa.ForeignKeyConstraint(
+            ["store_id"], ["stores.store_id"], name="fk_inventory_store"
+        ),
+        sa.ForeignKeyConstraint(
+            ["ingredient_id"],
+            ["ingredients.ingredient_id"],
+            name="fk_inventory_ingredient",
+        ),
     )
     op.create_table(
         "inventory_movements",
@@ -67,6 +150,14 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint(
             "quantity_delta <> 0", name="ck_inventory_movement_non_zero_delta"
+        ),
+        sa.ForeignKeyConstraint(
+            ["store_id"], ["stores.store_id"], name="fk_inventory_movements_store"
+        ),
+        sa.ForeignKeyConstraint(
+            ["ingredient_id"],
+            ["ingredients.ingredient_id"],
+            name="fk_inventory_movements_ingredient",
         ),
     )
     op.create_index(
@@ -92,23 +183,46 @@ def upgrade() -> None:
             "target_quantity >= reorder_point",
             name="ck_inventory_policy_target_at_least_point",
         ),
+        sa.ForeignKeyConstraint(
+            ["store_id"], ["stores.store_id"], name="fk_inventory_policies_store"
+        ),
+        sa.ForeignKeyConstraint(
+            ["ingredient_id"],
+            ["ingredients.ingredient_id"],
+            name="fk_inventory_policies_ingredient",
+        ),
     )
+
+    # Realtime orders, procurement, idempotency, and outbox
     op.create_table(
         "orders",
         sa.Column("order_id", sa.String(length=255), primary_key=True),
         sa.Column("store_id", sa.String(length=100), nullable=False),
+        sa.Column("total_amount", sa.Integer(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("status", sa.String(length=30), nullable=False),
+        sa.CheckConstraint("total_amount > 0", name="ck_orders_positive_total_amount"),
+        sa.CheckConstraint("status = 'CONFIRMED'", name="ck_orders_confirmed_status"),
+        sa.ForeignKeyConstraint(
+            ["store_id"], ["stores.store_id"], name="fk_orders_store"
+        ),
+    )
+    op.create_index("ix_orders_store_id", "orders", ["store_id"])
+    op.create_table(
+        "order_items",
+        sa.Column("order_item_id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("order_id", sa.String(length=255), nullable=False),
         sa.Column("menu_id", sa.String(length=100), nullable=False),
         sa.Column("quantity", sa.Integer(), nullable=False),
         sa.Column("unit_price", sa.Integer(), nullable=False),
-        sa.Column("total_price", sa.Integer(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("status", sa.String(length=30), nullable=False),
-        sa.CheckConstraint("quantity > 0", name="ck_orders_positive_quantity"),
-        sa.CheckConstraint("unit_price > 0", name="ck_orders_positive_unit_price"),
-        sa.CheckConstraint("total_price > 0", name="ck_orders_positive_total_price"),
-        sa.CheckConstraint("status = 'CONFIRMED'", name="ck_orders_confirmed_status"),
+        sa.UniqueConstraint("order_id", "menu_id", name="uq_order_items_order_menu"),
+        sa.CheckConstraint("quantity > 0", name="ck_order_items_positive_quantity"),
+        sa.CheckConstraint("unit_price > 0", name="ck_order_items_positive_unit_price"),
+        sa.ForeignKeyConstraint(["order_id"], ["orders.order_id"]),
+        sa.ForeignKeyConstraint(
+            ["menu_id"], ["menus.menu_id"], name="fk_order_items_menu"
+        ),
     )
-    op.create_index("ix_orders_store_id", "orders", ["store_id"])
     op.create_table(
         "purchase_orders",
         sa.Column("purchase_order_id", sa.String(length=255), primary_key=True),
@@ -122,11 +236,25 @@ def upgrade() -> None:
         sa.Column("run_id", sa.String(length=255), nullable=False),
         sa.Column("status", sa.String(length=30), nullable=False),
         sa.Column("received_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("version", sa.Integer(), nullable=False, server_default="1"),
         sa.CheckConstraint(
             "ordered_quantity > 0", name="ck_purchase_orders_positive_quantity"
         ),
         sa.CheckConstraint(
             "status IN ('ORDERED', 'RECEIVED')", name="ck_purchase_orders_status"
+        ),
+        sa.ForeignKeyConstraint(
+            ["store_id"], ["stores.store_id"], name="fk_purchase_orders_store"
+        ),
+        sa.ForeignKeyConstraint(
+            ["supplier_id"],
+            ["suppliers.supplier_id"],
+            name="fk_purchase_orders_supplier",
+        ),
+        sa.ForeignKeyConstraint(
+            ["ingredient_id"],
+            ["ingredients.ingredient_id"],
+            name="fk_purchase_orders_ingredient",
         ),
     )
     op.create_index("ix_purchase_orders_store_id", "purchase_orders", ["store_id"])
@@ -185,6 +313,7 @@ def downgrade() -> None:
     )
     op.drop_index("ix_purchase_orders_store_id", table_name="purchase_orders")
     op.drop_table("purchase_orders")
+    op.drop_table("order_items")
     op.drop_index("ix_orders_store_id", table_name="orders")
     op.drop_table("orders")
     op.drop_table("inventory_policies")
@@ -197,3 +326,12 @@ def downgrade() -> None:
     op.drop_table("inventory")
     op.drop_table("store_operational_status")
     op.drop_table("bootstrap_metadata")
+    op.drop_table("recipes")
+    op.drop_table("store_menus")
+    op.drop_index("ix_ingredients_supplier_id", table_name="ingredients")
+    op.drop_table("ingredients")
+    op.drop_index("ix_stores_area_id", table_name="stores")
+    op.drop_table("stores")
+    op.drop_table("menus")
+    op.drop_table("suppliers")
+    op.drop_table("areas")

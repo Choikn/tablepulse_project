@@ -67,6 +67,7 @@ class SupplierRecord(Base):
 
     supplier_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    lead_time_days: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class StoreMenuRecord(Base):

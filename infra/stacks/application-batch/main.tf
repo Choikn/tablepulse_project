@@ -1,13 +1,3 @@
-data "terraform_remote_state" "foundation" {
-  backend = "s3"
-
-  config = {
-    bucket = var.state_bucket_name
-    key    = "${var.project_name}/${var.environment}/foundation/terraform.tfstate"
-    region = var.aws_region
-  }
-}
-
 data "terraform_remote_state" "realtime" {
   backend = "s3"
 

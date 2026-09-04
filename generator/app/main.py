@@ -10,7 +10,6 @@ from uuid import uuid4
 
 from app.config import Settings, SimulationMode
 from app.core.clock import RealtimeClock, ScaledRealtimeClock, SimulationClock
-from app.domains.restaurant.master_data import load_restaurant_master_data
 from app.domains.restaurant.profile import (
     create_menu_demand_profile,
     create_store_traffic_profile,
@@ -47,7 +46,8 @@ def main() -> None:
 def _create_realtime_producer(
     settings: Settings, run_id: str
 ) -> RestaurantRealtimeProducer:
-    master_data = load_restaurant_master_data()
+    backend = HttpBackendClient(settings.backend_url, settings.request_timeout)
+    master_data = backend.restaurant_master_data()
     scenario = create_restaurant_scenario(settings.scenario)
     demand_scenario = customer_demand_scenario(scenario)
     area_by_id = {area.area_id: area for area in master_data.areas}
@@ -69,7 +69,7 @@ def _create_realtime_producer(
         clock=_create_clock(settings),
         traffic_by_store=traffic_by_store,
         menu_demand=create_menu_demand_profile(master_data, demand_scenario),
-        backend=HttpBackendClient(settings.backend_url, settings.request_timeout),
+        backend=backend,
         rng=random.Random(settings.seed),
         run_id=run_id,
         time_scale=settings.time_scale,

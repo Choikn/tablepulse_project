@@ -1,5 +1,9 @@
 import json
 
+from app.domains.restaurant.master_data import (
+    DEFAULT_SEED_DIR,
+    MASTER_DATA_COLLECTION_NAMES,
+)
 from app.realtime.backend_client import HttpBackendClient
 
 
@@ -61,3 +65,27 @@ def test_http_backend_client_posts_order_with_idempotency_key(monkeypatch) -> No
         "items": [{"menu_id": "MENU-004", "quantity": 2}]
     }
     assert request.headers["Idempotency-key"] == "run-001:request-001"
+
+
+def test_http_backend_client_parses_seed_compatible_realtime_master_data(
+    monkeypatch,
+) -> None:
+    document = {
+        name: json.loads((DEFAULT_SEED_DIR / f"{name}.json").read_text())[name]
+        for name in MASTER_DATA_COLLECTION_NAMES
+    }
+
+    def respond(request, timeout):
+        assert request.full_url.endswith("/realtime/master-data")
+        assert timeout == 2
+        return Response(document)
+
+    monkeypatch.setattr("app.realtime.backend_client.urlopen", respond)
+
+    master_data = HttpBackendClient("http://backend:8000", 2).restaurant_master_data()
+
+    assert {store.store_id for store in master_data.stores} == {
+        "STORE-001",
+        "STORE-002",
+    }
+    assert master_data.suppliers[0].lead_time_days == 2

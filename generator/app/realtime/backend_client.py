@@ -8,6 +8,9 @@ from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from app.domains.restaurant.master_data import restaurant_master_data_from_document
+from app.domains.restaurant.models import RestaurantMasterData
+
 
 @dataclass(frozen=True, slots=True)
 class AvailableMenu:
@@ -58,6 +61,12 @@ class HttpBackendClient:
                 raise BackendRequestError(msg)
             available.append(AvailableMenu(menu_id, unit_price))
         return tuple(available)
+
+    def restaurant_master_data(self) -> RestaurantMasterData:
+        """Read the seed-compatible Stable Master Data reference from Backend."""
+        return restaurant_master_data_from_document(
+            self._request("GET", "/realtime/master-data")
+        )
 
     def create_order(
         self, store_id: str, items: tuple[tuple[str, int], ...], idempotency_key: str

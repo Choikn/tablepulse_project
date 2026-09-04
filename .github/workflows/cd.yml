@@ -1,0 +1,101 @@
+name: Container image CD
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - "generator/**"
+      - "contracts/**"
+      - ".github/workflows/cd.yml"
+  workflow_dispatch:
+
+# This workflow publishes immutable image artifacts only. ECS service rollout
+# remains a separate Terraform-controlled operation so that the task definition
+# image tag in Terraform state cannot silently drift. AWS_CD_ROLE_ARN and the
+# ECR repository variables are managed by the application-runtime Terraform stack.
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: container-image-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ca-central-1' }}
+
+jobs:
+  build-and-push:
+    name: Build and push immutable images
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Validate required repository variables
+        env:
+          AWS_CD_ROLE_ARN: ${{ vars.AWS_CD_ROLE_ARN }}
+          ECR_BACKEND_REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY }}
+          ECR_GENERATOR_REPOSITORY: ${{ vars.ECR_GENERATOR_REPOSITORY }}
+        shell: bash
+        run: |
+          for name in AWS_CD_ROLE_ARN ECR_BACKEND_REPOSITORY ECR_GENERATOR_REPOSITORY; do
+            if [ -z "${!name}" ]; then
+              echo "Missing GitHub Actions variable: $name" >&2
+              exit 1
+            fi
+          done
+
+      - name: Configure AWS credentials through GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
+        with:
+          role-to-assume: ${{ vars.AWS_CD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Authenticate Docker with Amazon ECR
+        id: ecr
+        shell: bash
+        run: |
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          aws ecr get-login-password --region "$AWS_REGION" |
+            docker login --username AWS --password-stdin "$registry"
+          echo "registry=$registry" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push backend runtime image
+        id: backend
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY }}
+        shell: bash
+        run: |
+          image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
+          docker build --file backend/Dockerfile --tag "$image" .
+          docker push "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push generator runtime image
+        id: generator
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REPOSITORY: ${{ vars.ECR_GENERATOR_REPOSITORY }}
+        shell: bash
+        run: |
+          image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
+          docker build --file generator/Dockerfile --tag "$image" .
+          docker push "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Publish image references
+        shell: bash
+        run: |
+          {
+            echo "## Published container images"
+            echo
+            echo "- Backend / Outbox Worker: \`${{ steps.backend.outputs.image }}\`"
+            echo "- Generator / Realtime Producer: \`${{ steps.generator.outputs.image }}\`"
+            echo
+            echo "Both repositories use immutable Git commit tags. ECS rollout is intentionally not part of this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"

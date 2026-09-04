@@ -20,9 +20,9 @@ _MENUS = (
     {"menu_id": "MENU-005", "name": "비빔밥", "category": "rice"},
 )
 _SUPPLIERS = (
-    {"supplier_id": "SUP-001", "name": "한빛농산"},
-    {"supplier_id": "SUP-002", "name": "새벽축산"},
-    {"supplier_id": "SUP-003", "name": "다온식품"},
+    {"supplier_id": "SUP-001", "name": "한빛농산", "lead_time_days": 2},
+    {"supplier_id": "SUP-002", "name": "새벽축산", "lead_time_days": 3},
+    {"supplier_id": "SUP-003", "name": "다온식품", "lead_time_days": 1},
 )
 _INGREDIENTS = (
     {"ingredient_id": "ING-001", "name": "김치", "unit": "g", "supplier_id": "SUP-001"},
@@ -86,11 +86,6 @@ _RECIPES = (
     {"menu_id": "MENU-005", "ingredient_id": "ING-007", "quantity": 80},
     {"menu_id": "MENU-005", "ingredient_id": "ING-010", "quantity": 250},
     {"menu_id": "MENU-005", "ingredient_id": "ING-011", "quantity": 1},
-)
-_SUPPLIER_LEAD_TIMES = (
-    {"supplier_id": "SUP-001", "lead_time_days": 2},
-    {"supplier_id": "SUP-002", "lead_time_days": 3},
-    {"supplier_id": "SUP-003", "lead_time_days": 1},
 )
 _MENU_BASE_PRICES = {
     "MENU-001": 9000,
@@ -171,7 +166,6 @@ def generate_restaurant_seeds(
         "suppliers": list(_SUPPLIERS),
         "initial_inventory": initial_inventory,
         "reorder_policies": reorder_policies,
-        "supplier_lead_times": list(_SUPPLIER_LEAD_TIMES),
     }
     output.mkdir(parents=True, exist_ok=True)
     for name, records in documents.items():

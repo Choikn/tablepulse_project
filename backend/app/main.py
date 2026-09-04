@@ -23,7 +23,6 @@ from backend.app.master_data import (
     BackendMasterData,
     load_master_data,
     load_master_data_from_postgres,
-    load_supplier_lead_times,
 )
 from backend.app.postgres_mutation_service import PostgresOperationalMutationService
 from backend.app.postgres_read_service import (
@@ -134,9 +133,7 @@ def create_app(
             effective_settings.database_url
         )
         with postgres_session_factory() as session:
-            master_data = load_master_data_from_postgres(
-                session, load_supplier_lead_times(effective_settings.master_data_dir)
-            )
+            master_data = load_master_data_from_postgres(session)
     else:
         master_data = load_master_data(effective_settings.master_data_dir)
     runtime = _create_runtime(

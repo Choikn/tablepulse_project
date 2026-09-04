@@ -133,7 +133,17 @@ Alembic migration
 → bootstrap marker
 ```
 
-특정 Historical Snapshot을 사용하려면 repository root에서:
+PostgreSQL mode에서 Backend Runtime의 Stable Master Data source는 PostgreSQL이다.
+Generator seed는 Master bootstrap input으로만 사용하며, Backend Runtime이 seed directory를
+직접 읽어 운영 판단을 하지 않는다.
+
+Realtime Producer의 배포 runtime도 PostgreSQL에 직접 연결하지 않는다. Producer는
+Backend가 제공하는 read-only Master Data reference를 startup 시 읽고, 주문 시에는
+menu availability API를 다시 조회한다.
+
+PostgreSQL bootstrap에는 완료된 Historical run의 Snapshot 경로가 반드시 필요하다.
+repository root에서 `HISTORICAL_SNAPSHOT_PATH`를 지정한다. 지정하지 않으면 Compose는
+시작 전에 실패한다.
 
 ```bash
 HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
@@ -149,6 +159,7 @@ docker compose down -v
 ## Local Run
 
 ```bash
+HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
 docker compose up --build -d
 curl http://localhost:8000/healthz
 ```
@@ -197,6 +208,7 @@ Outbox canonical payload
 | Endpoint | 역할 |
 | --- | --- |
 | `GET /healthz` | readiness |
+| `GET /realtime/master-data` | Realtime Producer용 Stable Master Data reference |
 | `GET /stores/{store_id}/inventory` | Operational inventory |
 | `GET /stores/{store_id}/menu-availability` | 메뉴 판매 가능 여부 |
 | `GET /stores/{store_id}/purchase-orders` | PO 조회 |

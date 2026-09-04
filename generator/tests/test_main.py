@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.config import Settings
+from app.domains.restaurant.master_data import load_restaurant_master_data
 from app.main import _create_realtime_producer, _create_run_id, main
 
 
@@ -36,7 +37,14 @@ def test_main_explains_historical_mode_requires_a_dedicated_runner(
         main()
 
 
-def test_realtime_setup_excludes_operational_closure_scenario() -> None:
+def test_realtime_setup_loads_backend_master_data_and_excludes_closure_scenario(
+    monkeypatch,
+) -> None:
+    master_data = load_restaurant_master_data()
+    monkeypatch.setattr(
+        "app.main.HttpBackendClient.restaurant_master_data",
+        lambda _client: master_data,
+    )
     producer = _create_realtime_producer(
         Settings.from_env({"SCENARIO": "temporary_closure", "SEED": "42"}),
         "realtime-test",

@@ -68,8 +68,10 @@ def test_master_seed_is_persisted_before_operational_snapshot(
         )
         store = session.get(StoreRecord, "STORE-001")
         ingredient = session.get(IngredientRecord, "ING-001")
+        supplier = session.get(SupplierRecord, "SUP-001")
     assert store is not None and store.area_id == "AREA-001"
     assert ingredient is not None and ingredient.supplier_id == "SUP-001"
+    assert supplier is not None and supplier.lead_time_days == 2
 
 
 def test_snapshot_bootstrap_creates_projection_opening_ledger_and_statuses(

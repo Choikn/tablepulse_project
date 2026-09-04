@@ -47,7 +47,11 @@ def bootstrap_postgres_master_data(
             session,
             SupplierRecord,
             [
-                {"supplier_id": str(item["supplier_id"]), "name": str(item["name"])}
+                {
+                    "supplier_id": item.supplier_id,
+                    "name": item.name,
+                    "lead_time_days": item.lead_time_days,
+                }
                 for item in master_data.suppliers
             ],
             ("supplier_id",),

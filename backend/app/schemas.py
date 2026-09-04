@@ -40,6 +40,71 @@ class MenuAvailabilityResponse(BaseModel):
     menus: list[MenuAvailabilityItemResponse]
 
 
+class RealtimeAreaResponse(BaseModel):
+    area_id: str
+    region: str
+    district: str
+    commercial_type: str
+    weekday_demand_index: float
+    weekend_demand_index: float
+    lunch_demand_index: float
+    dinner_demand_index: float
+
+
+class RealtimeStoreResponse(BaseModel):
+    store_id: str
+    name: str
+    area_id: str
+    store_size: str
+    seat_count: int
+    opened_at: str
+    is_active: bool
+
+
+class RealtimeMenuResponse(BaseModel):
+    menu_id: str
+    name: str
+    category: str
+
+
+class RealtimeStoreMenuResponse(BaseModel):
+    store_id: str
+    menu_id: str
+    unit_price: int
+    is_active: bool
+
+
+class RealtimeSupplierResponse(BaseModel):
+    supplier_id: str
+    name: str
+    lead_time_days: int
+
+
+class RealtimeIngredientResponse(BaseModel):
+    ingredient_id: str
+    name: str
+    unit: str
+    supplier_id: str
+
+
+class RealtimeRecipeResponse(BaseModel):
+    menu_id: str
+    ingredient_id: str
+    quantity: str
+
+
+class RealtimeMasterDataResponse(BaseModel):
+    """Seed-compatible Stable Master Data for Realtime Producer startup."""
+
+    areas: list[RealtimeAreaResponse]
+    stores: list[RealtimeStoreResponse]
+    menus: list[RealtimeMenuResponse]
+    store_menus: list[RealtimeStoreMenuResponse]
+    suppliers: list[RealtimeSupplierResponse]
+    ingredients: list[RealtimeIngredientResponse]
+    recipes: list[RealtimeRecipeResponse]
+
+
 class PurchaseOrderResponse(BaseModel):
     purchase_order_id: str
     supplier_id: str

@@ -18,7 +18,6 @@ from app.domains.restaurant.procurement import (
     ProcurementProcessor,
     PurchaseOrder,
     load_reorder_policies,
-    load_supplier_lead_time_policies,
 )
 from app.domains.restaurant.scenarios import (
     RestaurantScenario,
@@ -41,7 +40,6 @@ def create_processor(
         master_data,
         inventory,
         load_reorder_policies(),
-        load_supplier_lead_time_policies(),
         random.Random(seed),
         lead_time_delay=lead_time_delay,
     )

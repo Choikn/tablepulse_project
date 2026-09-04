@@ -51,6 +51,34 @@ def test_inventory_returns_only_store_runtime_state_in_stable_order(
     assert settings.runtime_state_path.read_bytes() == before
 
 
+def test_realtime_master_data_is_seed_compatible_and_excludes_operational_state(
+    settings, fixed_now
+) -> None:
+    app = create_app(settings, lambda: fixed_now)
+
+    with TestClient(app) as client:
+        response = client.get("/realtime/master-data")
+
+    assert response.status_code == 200
+    document = response.json()
+    assert set(document) == {
+        "areas",
+        "stores",
+        "menus",
+        "store_menus",
+        "suppliers",
+        "ingredients",
+        "recipes",
+    }
+    assert document["stores"][0]["store_id"] == "STORE-001"
+    assert document["suppliers"][0] == {
+        "supplier_id": "SUP-001",
+        "name": "한빛농산",
+        "lead_time_days": 2,
+    }
+    assert "inventory" not in document
+
+
 def test_menu_availability_is_one_serving_and_missing_balance_is_unavailable(
     settings, fixed_now
 ) -> None:

@@ -5,7 +5,9 @@ import pytest
 
 from app.domains.restaurant.master_data import (
     DEFAULT_SEED_DIR,
+    MASTER_DATA_COLLECTION_NAMES,
     load_restaurant_master_data,
+    restaurant_master_data_from_document,
 )
 
 
@@ -37,6 +39,17 @@ def test_default_seed_keeps_store_prices_separate_from_shared_menu() -> None:
     ]
 
     assert {store_menu.unit_price for store_menu in kimchi_stew} == {9100, 9300}
+
+
+def test_seed_compatible_reference_document_reuses_master_data_validation() -> None:
+    document = {
+        name: json.loads((DEFAULT_SEED_DIR / f"{name}.json").read_text())[name]
+        for name in MASTER_DATA_COLLECTION_NAMES
+    }
+
+    assert restaurant_master_data_from_document(
+        document
+    ) == load_restaurant_master_data()
 
 
 def test_loader_reports_missing_seed_file(tmp_path) -> None:

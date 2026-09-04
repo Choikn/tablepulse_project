@@ -9,3 +9,27 @@ variable "aws_region" {
   type        = string
   default     = "ca-central-1"
 }
+
+variable "github_org" {
+  description = "GitHub organization/user"
+  type        = string
+  default     = "de-ai-project-team"
+}
+
+variable "github_repo" {
+  description = "GitHub repository name"
+  type        = string
+  default     = "tablepulse"
+}
+
+variable "github_org_id" {
+  description = "GitHub organization의 불변 숫자 ID (OIDC sub claim 검증용)"
+  type        = string
+  default     = "310942235"
+}
+
+variable "github_repo_id" {
+  description = "GitHub repository의 불변 숫자 ID (OIDC sub claim 검증용)"
+  type        = string
+  default     = "1349404686"
+}

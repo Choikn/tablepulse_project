@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,15 @@ from app.domains.restaurant.models import (
 from app.domains.restaurant.record_values import decimal_value, required_string
 
 DEFAULT_SEED_DIR = Path(__file__).resolve().parents[3] / "seeds" / "restaurant"
+MASTER_DATA_COLLECTION_NAMES = (
+    "areas",
+    "stores",
+    "menus",
+    "store_menus",
+    "suppliers",
+    "ingredients",
+    "recipes",
+)
 
 
 def load_restaurant_master_data(
@@ -30,26 +40,40 @@ def load_restaurant_master_data(
 ) -> RestaurantMasterData:
     """Load and validate stable restaurant master data from seed files."""
     directory = DEFAULT_SEED_DIR if seed_dir is None else seed_dir
+    return restaurant_master_data_from_document(
+        {name: _load_records(directory, name) for name in MASTER_DATA_COLLECTION_NAMES}
+    )
+
+
+def restaurant_master_data_from_document(
+    document: Mapping[str, object],
+) -> RestaurantMasterData:
+    """Parse the seed-compatible Backend reference payload into domain Master Data."""
     areas = tuple(
-        _area_from_record(record) for record in _load_records(directory, "areas")
+        _area_from_record(record)
+        for record in _records_from_document(document, "areas")
     )
     stores = tuple(
-        _store_from_record(record) for record in _load_records(directory, "stores")
+        _store_from_record(record)
+        for record in _records_from_document(document, "stores")
     )
-    menus = tuple(Menu(**record) for record in _load_records(directory, "menus"))
+    menus = tuple(
+        Menu(**record) for record in _records_from_document(document, "menus")
+    )
     store_menus = tuple(
-        StoreMenu(**record) for record in _load_records(directory, "store_menus")
+        StoreMenu(**record)
+        for record in _records_from_document(document, "store_menus")
     )
     suppliers = tuple(
-        Supplier(**record) for record in _load_records(directory, "suppliers")
+        Supplier(**record) for record in _records_from_document(document, "suppliers")
     )
     ingredients = tuple(
         _ingredient_from_record(record)
-        for record in _load_records(directory, "ingredients")
+        for record in _records_from_document(document, "ingredients")
     )
     recipe_lines = tuple(
         _recipe_line_from_record(record)
-        for record in _load_records(directory, "recipes")
+        for record in _records_from_document(document, "recipes")
     )
 
     return RestaurantMasterData(
@@ -100,11 +124,17 @@ def _load_records(directory: Path, name: str) -> list[dict[str, Any]]:
         msg = f"master-data seed file is not valid JSON: {path}"
         raise ValueError(msg) from error
 
+    return _records_from_document(document, name, context=str(path))
+
+
+def _records_from_document(
+    document: Mapping[str, object], name: str, *, context: str = "reference payload"
+) -> list[dict[str, Any]]:
     records = document.get(name)
     if not isinstance(records, list) or not all(
         isinstance(record, dict) for record in records
     ):
-        msg = f"master-data seed file must contain a '{name}' record list: {path}"
+        msg = f"master-data document must contain a '{name}' record list: {context}"
         raise ValueError(msg)
     return records
 

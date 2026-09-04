@@ -111,6 +111,12 @@ class StoreMenu:
 class Supplier:
     supplier_id: str
     name: str
+    lead_time_days: int
+
+    def __post_init__(self) -> None:
+        if self.lead_time_days < 0:
+            msg = "supplier lead_time_days must be non-negative"
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,6 +6,11 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.0"
     }
+
+    github = {
+      source  = "integrations/github"
+      version = "~> 6.0"
+    }
   }
 
   backend "s3" {
@@ -27,6 +32,16 @@ provider "aws" {
       Purpose   = "TerraformState"
     }
   }
+}
+
+# GitHub 인증 정보는 코드에 저장하지 않는다.
+#
+# 로컬 bootstrap 실행 시 GITHUB_TOKEN 환경변수를 사용한다.
+#
+#   export GITHUB_TOKEN="$(gh auth token)"
+#
+provider "github" {
+  owner = var.github_org
 }
 
 data "aws_caller_identity" "current" {}

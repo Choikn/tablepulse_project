@@ -24,7 +24,6 @@ from app.domains.restaurant.master_data import load_restaurant_master_data
 from app.domains.restaurant.procurement import (
     ProcurementProcessor,
     load_reorder_policies,
-    load_supplier_lead_time_policies,
 )
 from app.domains.restaurant.profile import (
     create_menu_demand_profile,
@@ -109,7 +108,6 @@ def _simulator(start_at: datetime, end_at: datetime) -> RestaurantHistoricalGene
             master_data,
             inventory,
             load_reorder_policies(),
-            load_supplier_lead_time_policies(),
             rng,
         ),
         rng,

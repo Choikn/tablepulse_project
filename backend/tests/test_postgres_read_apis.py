@@ -99,11 +99,19 @@ def test_postgres_runtime_loads_stable_master_from_database(
     monkeypatch.setattr(
         "backend.app.main.load_master_data", fail_if_seed_master_is_used
     )
-    app = create_app(postgres_settings, lambda: fixed_now)
+    app = create_app(
+        replace(postgres_settings, master_data_dir=Path("/seed-must-not-be-read")),
+        lambda: fixed_now,
+    )
     with TestClient(app) as client:
-        response = client.get("/stores/STORE-001/menu-availability")
+        response = client.get("/realtime/master-data")
 
     assert response.status_code == 200
+    assert response.json()["suppliers"][0]["lead_time_days"] == 2
+    assert {
+        supplier.supplier_id: supplier.lead_time_days
+        for supplier in app.state.runtime.master_data.suppliers
+    } == {"SUP-001": 2, "SUP-002": 3, "SUP-003": 1}
 
 
 def test_postgres_menu_availability_uses_projection_and_master_catalog(

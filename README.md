@@ -140,11 +140,42 @@ DynamoDB Realtime State
 → Decision Service
 ```
 
-특정 Snapshot으로 로컬 Backend를 초기화하려면:
+로컬 Backend bootstrap에는 완료된 Historical run의 Snapshot 경로가 반드시 필요하다.
+`HISTORICAL_SNAPSHOT_PATH`를 지정하지 않으면 Compose는 시작 전에 실패한다.
 
 ```bash
 HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
 docker compose up --build -d
+```
+
+Realtime Producer까지 함께 실행하려면 Compose profile을 명시한다. 기본 local 경로에서
+Outbox Worker는 Kinesis가 아니라 `backend-events` volume의 `events.jsonl`에 Event를
+기록한다.
+
+```bash
+HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
+docker compose --profile realtime-producer up --build -d
+```
+
+Producer와 local Outbox 결과는 다음처럼 확인할 수 있다.
+
+```bash
+docker compose logs --tail=100 realtime-producer
+docker compose exec outbox-worker tail -n 20 /runtime/events/events.jsonl
+```
+
+Realtime Producer는 Backend Master reference를 startup 시 읽어 traffic 및 menu demand를
+만들고, 주문 시점에는 Backend availability/order API를 호출한다. Producer image에는
+Generator seed를 포함하지 않는다.
+
+```text
+PostgreSQL Master
+→ Backend read-only reference
+→ Realtime Producer startup cache
+
+Realtime Producer
+→ Backend menu availability
+→ Backend order API
 ```
 
 기존 로컬 PostgreSQL volume을 초기화해야 하면:

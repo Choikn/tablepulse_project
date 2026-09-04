@@ -2,15 +2,18 @@
   "suppliers": [
     {
       "supplier_id": "SUP-001",
-      "name": "한빛농산"
+      "name": "한빛농산",
+      "lead_time_days": 2
     },
     {
       "supplier_id": "SUP-002",
-      "name": "새벽축산"
+      "name": "새벽축산",
+      "lead_time_days": 3
     },
     {
       "supplier_id": "SUP-003",
-      "name": "다온식품"
+      "name": "다온식품",
+      "lead_time_days": 1
     }
   ]
 }

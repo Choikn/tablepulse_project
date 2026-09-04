@@ -63,9 +63,15 @@ class RecipeLine:
 
 
 @dataclass(frozen=True, slots=True)
-class SupplierLeadTime:
+class Supplier:
     supplier_id: str
+    name: str
     lead_time_days: int
+
+    def __post_init__(self) -> None:
+        if self.lead_time_days < 0:
+            msg = "supplier lead_time_days must be non-negative"
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,14 +82,20 @@ class BackendMasterData:
     store_menus: tuple[StoreMenu, ...]
     ingredients: tuple[Ingredient, ...]
     recipes: tuple[RecipeLine, ...]
-    suppliers: tuple[dict[str, object], ...]
-    supplier_lead_times: tuple[SupplierLeadTime, ...]
+    suppliers: tuple[Supplier, ...]
 
 
 def load_master_data(seed_dir: Path) -> BackendMasterData:
     """Load immutable Generator seed data without importing Generator code."""
     areas = tuple(_records(seed_dir, "areas"))
-    suppliers = tuple(_records(seed_dir, "suppliers"))
+    suppliers = tuple(
+        Supplier(
+            _string(item, "supplier_id"),
+            _string(item, "name"),
+            _non_negative_int(item, "lead_time_days"),
+        )
+        for item in _records(seed_dir, "suppliers")
+    )
     stores = tuple(
         Store(
             _string(item, "store_id"),
@@ -126,13 +138,6 @@ def load_master_data(seed_dir: Path) -> BackendMasterData:
         )
         for item in _records(seed_dir, "recipes")
     )
-    lead_times = tuple(
-        SupplierLeadTime(
-            _string(item, "supplier_id"),
-            _non_negative_int(item, "lead_time_days"),
-        )
-        for item in _records(seed_dir, "supplier_lead_times")
-    )
     _validate(
         areas,
         suppliers,
@@ -141,27 +146,13 @@ def load_master_data(seed_dir: Path) -> BackendMasterData:
         store_menus,
         ingredients,
         recipes,
-        lead_times,
     )
     return BackendMasterData(
-        areas, stores, menus, store_menus, ingredients, recipes, suppliers, lead_times
+        areas, stores, menus, store_menus, ingredients, recipes, suppliers
     )
 
 
-def load_supplier_lead_times(seed_dir: Path) -> tuple[SupplierLeadTime, ...]:
-    """Load the policy input intentionally kept outside PostgreSQL Master Data."""
-    return tuple(
-        SupplierLeadTime(
-            _string(item, "supplier_id"),
-            _non_negative_int(item, "lead_time_days"),
-        )
-        for item in _records(seed_dir, "supplier_lead_times")
-    )
-
-
-def load_master_data_from_postgres(
-    session: Session, supplier_lead_times: tuple[SupplierLeadTime, ...]
-) -> BackendMasterData:
+def load_master_data_from_postgres(session: Session) -> BackendMasterData:
     """Build the existing domain representation from persisted Stable Master Data."""
     areas = tuple(
         {
@@ -177,7 +168,7 @@ def load_master_data_from_postgres(
         for row in session.scalars(select(AreaRecord).order_by(AreaRecord.area_id))
     )
     suppliers = tuple(
-        {"supplier_id": row.supplier_id, "name": row.name}
+        Supplier(row.supplier_id, row.name, row.lead_time_days)
         for row in session.scalars(
             select(SupplierRecord).order_by(SupplierRecord.supplier_id)
         )
@@ -231,7 +222,6 @@ def load_master_data_from_postgres(
             store_menus,
             ingredients,
             recipes,
-            supplier_lead_times,
         )
     return BackendMasterData(
         areas,
@@ -241,7 +231,6 @@ def load_master_data_from_postgres(
         ingredients,
         recipes,
         suppliers,
-        supplier_lead_times,
     )
 
 
@@ -263,16 +252,16 @@ def _records(directory: Path, name: str) -> list[dict[str, Any]]:
 
 def _validate(
     areas: tuple[dict[str, object], ...],
-    suppliers: tuple[dict[str, object], ...],
+    suppliers: tuple[Supplier, ...],
     stores: tuple[Store, ...],
     menus: tuple[Menu, ...],
     store_menus: tuple[StoreMenu, ...],
     ingredients: tuple[Ingredient, ...],
     recipes: tuple[RecipeLine, ...],
-    lead_times: tuple[SupplierLeadTime, ...],
 ) -> None:
     area_ids = {_string(item, "area_id") for item in areas}
-    supplier_ids = {_string(item, "supplier_id") for item in suppliers}
+    supplier_ids = {item.supplier_id for item in suppliers}
+    _unique((item.supplier_id for item in suppliers), "supplier_id")
     _unique((item.store_id for item in stores), "store_id")
     _unique((item.menu_id for item in menus), "menu_id")
     _unique((item.ingredient_id for item in ingredients), "ingredient_id")
@@ -293,8 +282,6 @@ def _validate(
         for item in recipes
     ):
         raise ValueError("Recipe references unknown master data")
-    if {item.supplier_id for item in lead_times} != supplier_ids:
-        raise ValueError("supplier lead times mismatch suppliers")
 
 
 def _unique(values: object, name: str) -> None:

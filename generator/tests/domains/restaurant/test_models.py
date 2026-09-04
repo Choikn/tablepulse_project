@@ -45,7 +45,7 @@ def valid_master_data(**overrides: object) -> RestaurantMasterData:
         ),
         "menus": (Menu("MENU-001", "김치찌개", "stew"),),
         "store_menus": (StoreMenu("STORE-001", "MENU-001", 9000, True),),
-        "suppliers": (Supplier("SUP-001", "한빛농산"),),
+        "suppliers": (Supplier("SUP-001", "한빛농산", 2),),
         "ingredients": (Ingredient("ING-001", "김치", IngredientUnit.GRAM, "SUP-001"),),
         "recipe_lines": (RecipeLine("MENU-001", "ING-001", Decimal("150")),),
     }

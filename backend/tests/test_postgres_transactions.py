@@ -6,6 +6,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import timedelta
 from decimal import Decimal
 from threading import Barrier
 
@@ -104,7 +105,7 @@ def test_postgres_order_commits_inventory_movements_and_reorder(
         (item.purchase_order_id, item.ordered_quantity) for item in purchase_orders
     ] == [("PO-001", Decimal("40000"))]
     assert purchase_orders[0].ordered_at == fixed_now
-    assert purchase_orders[0].expected_at > fixed_now
+    assert purchase_orders[0].expected_at == fixed_now + timedelta(days=2)
     _assert_reconciled(postgres_session_factory)
 
 

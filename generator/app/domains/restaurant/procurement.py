@@ -24,12 +24,6 @@ DEFAULT_REORDER_POLICY_PATH = (
     / "restaurant"
     / "reorder_policies.json"
 )
-DEFAULT_SUPPLIER_LEAD_TIME_PATH = (
-    Path(__file__).resolve().parents[3]
-    / "seeds"
-    / "restaurant"
-    / "supplier_lead_times.json"
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,17 +39,6 @@ class ReorderPolicy:
             raise ValueError(msg)
         if self.target_quantity <= self.reorder_point:
             msg = "target_quantity must be greater than reorder_point"
-            raise ValueError(msg)
-
-
-@dataclass(frozen=True, slots=True)
-class SupplierLeadTimePolicy:
-    supplier_id: str
-    lead_time_days: int
-
-    def __post_init__(self) -> None:
-        if self.lead_time_days < 0:
-            msg = "lead_time_days must be non-negative"
             raise ValueError(msg)
 
 
@@ -144,18 +127,6 @@ def load_reorder_policies(
     )
 
 
-def load_supplier_lead_time_policies(
-    path: Path = DEFAULT_SUPPLIER_LEAD_TIME_PATH,
-) -> tuple[SupplierLeadTimePolicy, ...]:
-    return tuple(
-        SupplierLeadTimePolicy(
-            supplier_id=required_string(record, "supplier_id"),
-            lead_time_days=_non_negative_int(record, "lead_time_days"),
-        )
-        for record in _load_records(path, "supplier_lead_times")
-    )
-
-
 class ProcurementProcessor:
     """Creates POs from policy checks and receives only due pending POs."""
 
@@ -164,7 +135,6 @@ class ProcurementProcessor:
         master_data: RestaurantMasterData,
         inventory: InventoryState,
         reorder_policies: Iterable[ReorderPolicy],
-        lead_time_policies: Iterable[SupplierLeadTimePolicy],
         rng: random.Random,
         pending_orders: PendingPurchaseOrderState | None = None,
         lead_time_delay: SupplierLeadTimeDelay | None = None,
@@ -180,7 +150,9 @@ class ProcurementProcessor:
         }
         self._store_ids = {store.store_id for store in master_data.stores}
         self._policies = _index_reorder_policies(reorder_policies)
-        self._lead_times = _index_lead_time_policies(lead_time_policies)
+        self._suppliers = {
+            supplier.supplier_id: supplier for supplier in master_data.suppliers
+        }
         self._lead_time_delay = lead_time_delay
         self._validate_configuration(master_data)
 
@@ -218,7 +190,7 @@ class ProcurementProcessor:
             if balance.quantity > policy.reorder_point:
                 continue
             ingredient = self._ingredients[policy.ingredient_id]
-            lead_time = self._lead_times[ingredient.supplier_id]
+            supplier = self._suppliers[ingredient.supplier_id]
             delay_days = (
                 self._lead_time_delay.additional_days_at(
                     ingredient.supplier_id, simulation_time
@@ -238,7 +210,7 @@ class ProcurementProcessor:
                 unit=balance.unit,
                 ordered_at=simulation_time,
                 expected_at=simulation_time
-                + timedelta(days=lead_time.lead_time_days + delay_days),
+                + timedelta(days=supplier.lead_time_days + delay_days),
                 run_id=run_id,
             )
             self._pending_orders.add(order)
@@ -262,15 +234,6 @@ class ProcurementProcessor:
         return tuple(events)
 
     def _validate_configuration(self, master_data: RestaurantMasterData) -> None:
-        supplier_ids = {supplier.supplier_id for supplier in master_data.suppliers}
-        if set(self._lead_times) != supplier_ids:
-            missing = sorted(supplier_ids - set(self._lead_times))
-            extra = sorted(set(self._lead_times) - supplier_ids)
-            msg = (
-                "supplier lead time policies mismatch; "
-                f"missing={missing}, extra={extra}"
-            )
-            raise ValueError(msg)
         for policy in self._policies.values():
             if policy.store_id not in self._store_ids:
                 msg = f"reorder policy references unknown store: {policy.store_id}"
@@ -296,18 +259,6 @@ def _index_reorder_policies(
             msg = f"duplicate reorder policy: {key}"
             raise ValueError(msg)
         indexed[key] = policy
-    return indexed
-
-
-def _index_lead_time_policies(
-    policies: Iterable[SupplierLeadTimePolicy],
-) -> dict[str, SupplierLeadTimePolicy]:
-    indexed = {}
-    for policy in policies:
-        if policy.supplier_id in indexed:
-            msg = f"duplicate supplier lead time policy: {policy.supplier_id}"
-            raise ValueError(msg)
-        indexed[policy.supplier_id] = policy
     return indexed
 
 
@@ -378,11 +329,3 @@ def _load_records(path: Path, key: str) -> list[dict[str, Any]]:
         msg = f"procurement policy seed must contain a '{key}' list: {path}"
         raise ValueError(msg)
     return records
-
-
-def _non_negative_int(record: dict[str, Any], field_name: str) -> int:
-    value = record.get(field_name)
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        msg = f"'{field_name}' must be a non-negative integer"
-        raise ValueError(msg)
-    return value

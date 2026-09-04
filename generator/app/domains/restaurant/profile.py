@@ -64,9 +64,13 @@ DEFAULT_MENU_SEASONAL_MODIFIERS: dict[str, dict[Season, float]] = {
     "MENU-004": {Season.WINTER: 0.40, Season.SUMMER: 1.80},
 }
 STORE_SIZE_BASE_RATES: dict[StoreSize, float] = {
-    StoreSize.SMALL: 0.01,
-    StoreSize.MEDIUM: 0.015,
-    StoreSize.LARGE: 0.02,
+    # Expected orders per minute before the time-of-day and area multipliers.
+    # The initial restaurant seed models an office-commercial Gangnam area:
+    # a small + medium pair should still see regular orders shortly after the
+    # 11:00 opening period, rather than long empty stretches until noon.
+    StoreSize.SMALL: 0.08,
+    StoreSize.MEDIUM: 0.12,
+    StoreSize.LARGE: 0.16,
 }
 DEFAULT_MENU_BASE_WEIGHTS: dict[str, float] = {
     "MENU-001": 0.50,

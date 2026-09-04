@@ -24,7 +24,7 @@ FastAPI Backend
 
 ```bash
 cd generator
-uv run python -m scripts.run_historical
+uv run python -m scripts.run_historical --run-id=20260801-34 --days=34 --start-at=2026-08-01T00:00:00+09:00 --interval-minutes=1
 ```
 
 출력:
@@ -93,6 +93,31 @@ Realtime Producer
 → Outbox
 → Event Publisher
 ```
+
+### Realtime Master Data 경계
+
+Historical Simulator는 재현 가능한 simulation input으로 `generator/seeds/restaurant`를
+사용한다. 반면 배포된 Realtime Producer는 Generator seed를 runtime source로 사용하지
+않는다. Stable Master Data의 Operational Source of Truth는 PostgreSQL이며, Producer는
+Backend의 read-only reference API를 통해 이를 읽는다.
+
+```text
+PostgreSQL Master
+→ Backend
+→ Realtime Master Data reference
+→ Realtime Producer startup cache
+```
+
+주문 시점에는 위 reference와 별도로 Backend availability API를 조회한다.
+
+```text
+Realtime Producer
+→ GET Master Data reference (startup)
+→ GET menu availability (order attempt)
+→ POST order
+```
+
+Realtime Producer image에는 `generator/seeds`를 포함하지 않는다.
 
 ## Event Contract
 

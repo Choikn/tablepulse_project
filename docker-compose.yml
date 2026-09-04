@@ -28,7 +28,7 @@ services:
       TIMEZONE: Asia/Seoul
     volumes:
       - ./generator/seeds/restaurant:/inputs/master:ro
-      - ${HISTORICAL_SNAPSHOT_PATH:-./backend/examples/snapshot.json}:/inputs/snapshot/snapshot.json:ro
+      - ${HISTORICAL_SNAPSHOT_PATH:?Set HISTORICAL_SNAPSHOT_PATH to a completed Historical run snapshot.json}:/inputs/snapshot/snapshot.json:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -43,11 +43,8 @@ services:
     environment:
       PERSISTENCE_BACKEND: postgres
       DATABASE_URL: postgresql+psycopg://restaurant:restaurant@postgres:5432/restaurant
-      MASTER_DATA_DIR: /inputs/master
       TIMEZONE: Asia/Seoul
       RUN_ID: local-postgres-backend-d7g
-    volumes:
-      - ./generator/seeds/restaurant:/inputs/master:ro
     depends_on:
       bootstrap:
         condition: service_completed_successfully

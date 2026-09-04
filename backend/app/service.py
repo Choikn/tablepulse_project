@@ -126,7 +126,7 @@ class OperationalStateService:
         }
         self._lead_time_days = {
             item.supplier_id: item.lead_time_days
-            for item in master_data.supplier_lead_times
+            for item in master_data.suppliers
         }
         self._recipes_by_menu: dict[str, tuple[tuple[str, Decimal], ...]] = {}
         for recipe in master_data.recipes:
@@ -134,6 +134,10 @@ class OperationalStateService:
             self._recipes_by_menu[recipe.menu_id] += (
                 (recipe.ingredient_id, recipe.quantity),
             )
+
+    def master_data_for_realtime(self) -> BackendMasterData:
+        """Return Stable Master Data without exposing operational state."""
+        return self._master_data
 
     def initialization_status(self, store_id: str) -> StoreInitializationStatus:
         return self._runtime_store.load().status_for(store_id)

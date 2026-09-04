@@ -16,7 +16,6 @@ COPY contracts/restaurant-contract ./contracts/restaurant-contract
 RUN cd generator && uv sync --frozen --no-dev --no-install-project
 
 COPY generator/app ./generator/app
-COPY generator/seeds ./generator/seeds
 
 WORKDIR /app/generator
 
