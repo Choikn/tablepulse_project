@@ -57,5 +57,8 @@ generator/output/
 crash.log
 crash.*.log
 
+# Terraform Lambda zip build artifacts (archive_file data source output)
+**/.build/
+
 .agents
 .codex

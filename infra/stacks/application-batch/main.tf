@@ -136,3 +136,27 @@ resource "aws_iam_policy" "batch_lake_execution" {
     ]
   })
 }
+
+# ---------------------------------------------------------------------------
+# TRE-26 Phase B: Silver idempotent batch pipeline
+# (DynamoDB idempotency ledger -> Lambda -> Step Functions)
+# ---------------------------------------------------------------------------
+module "compute" {
+  source = "../../modules/compute"
+
+  project_name           = var.project_name
+  environment            = var.environment
+  lake_lambda_policy_arn = aws_iam_policy.batch_lake_execution.arn
+  glue_database_name     = aws_glue_catalog_database.lake.name
+  lake_bucket_name       = local.lake_bucket_name
+}
+
+module "batch" {
+  source = "../../modules/batch"
+
+  project_name                     = var.project_name
+  environment                      = var.environment
+  silver_etl_lambda_arn            = module.compute.silver_etl_function_arn
+  silver_batch_schedule_expression = var.silver_batch_schedule_expression
+  silver_batch_schedule_timezone   = var.silver_batch_schedule_timezone
+}

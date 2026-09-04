@@ -21,3 +21,19 @@ variable "environment" {
   type        = string
   default     = "dev"
 }
+
+variable "silver_batch_schedule_expression" {
+  description = <<-EOT
+    TRE-26 Silver 배치 EventBridge Scheduler cron/rate 표현식. 팀 확정:
+    하루 2회, KST 15시/22시 - 두 실행 모두 "오늘" 날짜를 다시 스캔한다
+    (silver_etl/handler.py의 _default_target_date 참고).
+  EOT
+  type        = string
+  default     = "cron(0 15,22 * * ? *)"
+}
+
+variable "silver_batch_schedule_timezone" {
+  description = "schedule_expression 기준 타임존 (기본 Asia/Seoul - Silver ETL Lambda의 target_date 기본값 계산 기준과 동일)"
+  type        = string
+  default     = "Asia/Seoul"
+}

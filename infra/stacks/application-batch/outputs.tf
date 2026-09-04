@@ -27,3 +27,31 @@ output "batch_lake_execution_policy_arn" {
   description = "Batch 실행 주체에 연결할 최소 lake/Glue/Athena IAM policy ARN"
   value       = aws_iam_policy.batch_lake_execution.arn
 }
+
+# ---------------------------------------------------------------------------
+# TRE-26: Silver idempotent batch pipeline
+# ---------------------------------------------------------------------------
+output "silver_lambda_execution_role_arn" {
+  description = "TRE-26 Silver ETL Lambda 실행 role ARN"
+  value       = module.compute.lambda_execution_role_arn
+}
+
+output "silver_etl_lambda_arn" {
+  description = "TRE-26 Silver ETL Lambda ARN"
+  value       = module.compute.silver_etl_function_arn
+}
+
+output "silver_etl_ecr_repository_url" {
+  description = "TRE-26 Silver ETL 컨테이너 이미지를 push할 ECR repository URL"
+  value       = module.compute.silver_etl_ecr_repository_url
+}
+
+output "silver_batch_state_machine_arn" {
+  description = "TRE-26 Bronze -> Silver canonical batch Step Functions(Express) ARN"
+  value       = module.batch.state_machine_arn
+}
+
+output "silver_batch_schedule_arn" {
+  description = "TRE-26 Silver 배치 자동 실행용 EventBridge Scheduler ARN"
+  value       = module.batch.schedule_arn
+}

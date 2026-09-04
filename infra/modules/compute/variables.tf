@@ -1,0 +1,32 @@
+variable "project_name" {
+  description = "프로젝트 이름 (리소스 이름 접두어)"
+  type        = string
+  default     = "tablepulse"
+}
+
+variable "environment" {
+  description = "배포 환경"
+  type        = string
+  default     = "dev"
+}
+
+variable "lake_lambda_policy_arn" {
+  description = "TRE-44 batch_lake_execution IAM policy ARN (S3 Bronze/Silver/Glue Catalog 권한 재사용)"
+  type        = string
+}
+
+variable "glue_database_name" {
+  description = "Silver Iceberg 테이블이 등록된 Glue Catalog Database 이름"
+  type        = string
+}
+
+variable "lake_bucket_name" {
+  description = "Data Lake S3 버킷 이름"
+  type        = string
+}
+
+variable "silver_etl_image_tag" {
+  description = "Silver ETL Lambda 컨테이너 이미지 태그 (ECR에 docker push한 태그와 일치해야 함)"
+  type        = string
+  default     = "latest"
+}
