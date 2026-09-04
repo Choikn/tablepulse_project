@@ -1,0 +1,182 @@
+"""완료 기준 테스트: settled base + live delta, 오래된 version, bucket 정리."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+from tablepulse_realtime.inventory import InventoryProjector, MovementKind
+from tablepulse_realtime.settlement import SettlementMessage
+
+T0_MS = 1_700_000_000_000
+BASE_AT = datetime(2026, 9, 3, 3, 0, 0, tzinfo=UTC)
+
+
+def _as_of(offset_s: int = 0) -> datetime:
+    return BASE_AT + timedelta(seconds=offset_s)
+
+
+def _settlement(version: int, sequence: int, quantity: str) -> SettlementMessage:
+    return SettlementMessage(
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        settled_sequence=sequence,
+        settled_quantity=Decimal(quantity),
+        settlement_version=version,
+        settled_at=BASE_AT,
+    )
+
+
+def _consume(
+    proj: InventoryProjector, seq: int, qty: str, *, ms: int, offset_s: int = 0
+):
+    return proj.apply_event(
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        kind=MovementKind.CONSUMPTION,
+        sequence=seq,
+        consumed_or_received_quantity=Decimal(qty),
+        occurred_at=_as_of(offset_s),
+        event_time_ms=ms,
+        unit="g",
+        as_of=_as_of(offset_s),
+    )
+
+
+def _receive(
+    proj: InventoryProjector, seq: int, qty: str, *, ms: int, offset_s: int = 0
+):
+    return proj.apply_event(
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        kind=MovementKind.RECEIPT,
+        sequence=seq,
+        consumed_or_received_quantity=Decimal(qty),
+        occurred_at=_as_of(offset_s),
+        event_time_ms=ms,
+        unit="g",
+        as_of=_as_of(offset_s),
+    )
+
+
+def test_current_quantity_is_settled_base_plus_post_cutoff_live_delta() -> None:
+    proj = InventoryProjector()
+    proj.apply_settlement(
+        _settlement(version=1, sequence=40, quantity="5000.00"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(),
+    )
+
+    r1 = _consume(proj, 41, "150.00", ms=T0_MS)
+    r2 = _consume(proj, 42, "150.00", ms=T0_MS + 1000)
+
+    assert r1.current_quantity_projection == Decimal("4850.00")
+    assert r2.current_quantity_projection == Decimal("4700.00")
+    assert r2.last_applied_sequence == 42
+    assert r2.settled_sequence == 40
+    assert r2.settlement_version == 1
+
+
+def test_stale_settlement_version_is_ignored() -> None:
+    proj = InventoryProjector()
+    proj.apply_settlement(
+        _settlement(version=7, sequence=45, quantity="4600.00"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(),
+    )
+    _consume(proj, 46, "100.00", ms=T0_MS)
+    before = proj.current_quantity_projection()
+
+    ignored = proj.apply_settlement(
+        _settlement(version=3, sequence=99, quantity="0.00"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(60),
+    )
+
+    assert ignored is None
+    assert proj.settlement_version == 7
+    assert proj.settled_sequence == 45
+    assert proj.current_quantity_projection() == before
+
+
+def test_settled_buckets_are_dropped_and_base_advances() -> None:
+    proj = InventoryProjector()
+    proj.apply_settlement(
+        _settlement(version=1, sequence=40, quantity="5000.00"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(),
+    )
+    for i, seq in enumerate((41, 42, 43, 44, 45)):
+        _consume(proj, seq, "100.00", ms=T0_MS + i * 1000)
+    assert proj.bucket_count() >= 1
+    assert proj.current_quantity_projection() == Decimal("4500.00")
+
+    snap = proj.apply_settlement(
+        _settlement(version=2, sequence=45, quantity="4500.00"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(120),
+    )
+
+    assert proj.bucket_count() == 0  # 완료된 bucket 제거됨
+    assert snap.current_quantity_projection == Decimal("4500.00")
+    assert snap.settled_sequence == 45
+    assert snap.settlement_version == 2
+
+    # 이후로는 미정산 tail만 기여한다
+    r = _consume(proj, 46, "100.00", ms=T0_MS + 10_000)
+    assert r.current_quantity_projection == Decimal("4400.00")
+
+
+def test_out_of_order_event_waits_for_the_gap_then_drains() -> None:
+    proj = InventoryProjector()
+    proj.apply_settlement(
+        _settlement(version=1, sequence=40, quantity="5000.00"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(),
+    )
+    _consume(proj, 41, "100.00", ms=T0_MS)
+
+    held = _consume(proj, 43, "100.00", ms=T0_MS + 2000)  # 42에 gap
+    assert held is None
+    assert proj.current_quantity_projection() == Decimal("4900.00")
+    assert proj.unresolved_gap_count == 1
+
+    drained = _consume(proj, 42, "100.00", ms=T0_MS + 1000)
+    assert drained is not None
+    assert drained.current_quantity_projection == Decimal("4700.00")
+    assert drained.last_applied_sequence == 43
+    assert proj.unresolved_gap_count == 0
+
+
+def test_receipt_updates_last_receipt_at_but_not_consumption_rate() -> None:
+    proj = InventoryProjector()
+    proj.apply_settlement(
+        _settlement(version=1, sequence=40, quantity="1000.00"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(),
+    )
+    _consume(proj, 41, "60.00", ms=T0_MS)
+    snap = _receive(proj, 42, "500.00", ms=T0_MS + 1000, offset_s=30)
+
+    assert snap.current_quantity_projection == Decimal("1440.00")  # 1000 - 60 + 500
+    assert snap.last_receipt_at == _as_of(30)
+    # rate는 입고 500이 아니라 소비 60을 반영한다
+    assert snap.recent_consumption_quantity_1h == Decimal("60.00")
+
+
+def test_consumption_rate_is_rolling_hour_and_non_negative() -> None:
+    proj = InventoryProjector()  # cold start, 아직 settlement 없음
+    _consume(proj, 1, "100.00", ms=T0_MS)
+    assert proj.recent_consumption_quantity_1h() == Decimal("100.00")
+
+    # 90분 뒤 -> 첫 bucket이 1시간 윈도우 밖으로 빠짐
+    snap = _consume(proj, 2, "40.00", ms=T0_MS + 90 * 60_000)
+    assert snap.recent_consumption_quantity_1h == Decimal("40.00")
+    assert snap.current_quantity_projection == Decimal("-140.00")  # 아직 base 없음

@@ -1,0 +1,45 @@
+[project]
+name = "tablepulse-realtime"
+version = "0.1.0"
+description = "TablePulse Managed Flink realtime serving projection + settlement state"
+requires-python = ">=3.12"
+# Only what the MSF artifact bundle ships. The Managed Flink runtime already
+# provides PyFlink, so apache-flink is NOT a runtime dependency here -- it is an
+# optional extra used for the local MiniCluster e2e test and local runs.
+dependencies = [
+    "boto3>=1.43",
+    "restaurant-contract",
+    "tzdata",  # zoneinfo용 IANA tz DB — Windows/최소 리눅스 이미지엔 OS tz DB가 없음
+]
+
+[project.optional-dependencies]
+flink = [
+    "apache-flink>=1.20,<1.21",
+]
+
+[tool.uv.sources]
+restaurant-contract = { path = "../contracts/restaurant-contract" }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.12.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tablepulse_realtime"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

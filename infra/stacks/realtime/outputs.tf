@@ -27,3 +27,22 @@ output "firehose_delivery_stream_name" {
   description = "Bronze로 적재하는 Firehose delivery stream"
   value       = module.streaming.firehose_delivery_stream_name
 }
+
+output "settlement_stream_name" {
+  description = "Settlement 컨트롤 신호 Kinesis 스트림"
+  value       = module.realtime.settlement_stream_name
+}
+
+output "settlement_stream_arn" {
+  value = module.realtime.settlement_stream_arn
+}
+
+output "realtime_table_name" {
+  description = "Realtime Current Read Model 단일 DynamoDB 테이블 (single-table)"
+  value       = module.realtime.realtime_table_name
+}
+
+output "flink_application_name" {
+  description = "Managed Service for Apache Flink 애플리케이션"
+  value       = module.realtime.flink_application_name
+}

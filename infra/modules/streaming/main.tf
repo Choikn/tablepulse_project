@@ -109,9 +109,15 @@ resource "aws_kinesis_firehose_delivery_stream" "bronze" {
     buffering_size     = var.firehose_buffer_size_mb
     compression_format = "UNCOMPRESSED"
 
+    # !{timestamp:...} 프리픽스를 KST(Asia/Seoul, UTC+9, DST 없음)로 평가한다.
+    # ⚠️ EventEnvelope의 ingested_at은 여전히 UTC(...Z). S3 파티션과 ingested_at의
+    # 타임존이 다르므로, TRE-29 reconciliation은 UTC 5분 윈도우 → KST hour 파티션을
+    # +9 변환해서 prune해야 한다 (claude.md §3 / storage-layout §4 참고).
+    custom_time_zone = "Asia/Seoul"
+
     # event_type은 Firehose inline jq 파싱으로 레코드 본문에서 추출 (partitionKeyFromQuery).
     # source=realtime는 이 경로(Firehose) 고정값. historical은 Simulator가 별도 prefix로 적재.
-    # 정상: bronze/event_type=<type>/source=realtime/year=.../month=.../day=.../hour=.../
+    # 정상: bronze/event_type=<type>/source=realtime/year=.../month=.../day=.../hour=.../ (KST)
     prefix = "bronze/event_type=!{partitionKeyFromQuery:event_type}/source=realtime/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/hour=!{timestamp:HH}/"
     # JSON 파싱 실패 / 파티션 키 추출 실패 / 전송 실패 — 동적 키 참조 불가, 시간 파티션만
     error_output_prefix = "bronze_invalid/source=realtime/!{firehose:error-output-type}/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/hour=!{timestamp:HH}/"

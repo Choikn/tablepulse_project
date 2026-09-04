@@ -1,0 +1,252 @@
+"""``(store_id, ingredient_id)`` 단위 inventory 실시간 projection.
+
+순수 상태 머신 — ``main`` 의 PyFlink ``KeyedCoProcessFunction`` 이 각 속성을
+keyed state로 뒷받침하고 여기로 위임하므로, 로직은 클러스터 없이 테스트할 수 있다.
+
+모델 (``docs/data-processing/04-realtime-processing.md`` §2 / §3 / §9):
+
+    current_quantity_projection = settled_quantity + cutoff 이후 contiguous live delta
+
+settlement cutoff 위의 live delta는 이벤트별로 보관하지 않고, 5분 correction
+bucket(``bucket_start / bucket_end / min_sequence / max_sequence / delta_sum /
+count``)으로 접어 넣는다. 더 새로운 settlement가 오면 새 cutoff보다 확실히 위가
+아닌 bucket은 버린다(그 효과는 이제 ``settled_quantity`` 안에 있음). 미정산 tail만
+남는다. (``04`` §10: serialization 형태는 강제 아님, settled base + post-settlement
+delta 재구성만 가능하면 됨.)
+
+``recent_consumption_quantity_1h`` 는 CONSUMPTION만(입고 제외) 최근 1시간의
+``consumed_quantity`` **합**이다. rate(시간당) 변환은 Decision Service가 조회 시
+수행한다 (``05`` §180). 음수가 되지 않는다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+
+from tablepulse_realtime.projections import InventoryStateRecord
+from tablepulse_realtime.sequence import SequenceTracker
+from tablepulse_realtime.settlement import SettlementMessage
+
+BUCKET_MS = 300_000  # 5분
+CONSUMPTION_WINDOW_MS = 3_600_000  # 1시간
+_ZERO = Decimal("0")
+
+
+class MovementKind(StrEnum):
+    CONSUMPTION = "consumption"
+    RECEIPT = "receipt"
+
+
+@dataclass(slots=True)
+class CorrectionBucket:
+    bucket_start_ms: int
+    bucket_end_ms: int
+    min_sequence: int
+    max_sequence: int
+    delta_sum: Decimal
+    count: int
+
+
+@dataclass(slots=True)
+class _LiveDelta:
+    kind: MovementKind
+    signed_delta: Decimal
+    occurred_at: datetime
+    event_time_ms: int
+
+
+@dataclass(slots=True)
+class InventoryProjector:
+    grace_ms: int = 120_000
+    unit: str | None = None
+    settled_sequence: int = 0
+    settled_quantity: Decimal = _ZERO
+    settlement_version: int = 0
+    last_applied_sequence: int = 0
+    last_receipt_at: datetime | None = None
+    straddle_drops: int = 0
+    _tracker: SequenceTracker = field(default=None)  # type: ignore[assignment]
+    _buffered: dict[int, _LiveDelta] = field(default_factory=dict)
+    _buckets: dict[int, CorrectionBucket] = field(default_factory=dict)
+    _consumption_ring: dict[int, Decimal] = field(default_factory=dict)
+    _latest_event_ms: int = 0
+
+    def __post_init__(self) -> None:
+        if self._tracker is None:
+            self._tracker = SequenceTracker(grace_ms=self.grace_ms)
+
+    # -- 이벤트 ------------------------------------------------------------
+
+    def apply_event(
+        self,
+        *,
+        store_id: str,
+        ingredient_id: str,
+        kind: MovementKind,
+        sequence: int,
+        consumed_or_received_quantity: Decimal,
+        occurred_at: datetime,
+        event_time_ms: int,
+        unit: str,
+        as_of: datetime,
+    ) -> InventoryStateRecord | None:
+        if self.unit is None:
+            self.unit = unit
+        signed = (
+            -consumed_or_received_quantity
+            if kind is MovementKind.CONSUMPTION
+            else consumed_or_received_quantity
+        )
+        self._latest_event_ms = max(self._latest_event_ms, event_time_ms)
+
+        result = self._tracker.observe(sequence, event_time_ms, payload=sequence)
+        if result.duplicate:
+            return None
+
+        self._buffered[sequence] = _LiveDelta(kind, signed, occurred_at, event_time_ms)
+        if not result.newly_contiguous:
+            return None  # gap 위에 버퍼됨. 아직 projection할 것 없음
+
+        for seq in result.newly_contiguous:
+            self._apply_contiguous(seq)
+        return self._snapshot(store_id, ingredient_id, as_of)
+
+    def _apply_contiguous(self, sequence: int) -> None:
+        live = self._buffered.pop(sequence)
+        if sequence <= self.settled_sequence:
+            return  # 이미 settled base 안에 포함됨
+        self.last_applied_sequence = max(self.last_applied_sequence, sequence)
+        self._fold_into_bucket(sequence, live)
+        if live.kind is MovementKind.CONSUMPTION:
+            self._add_consumption(live.event_time_ms, -live.signed_delta)
+        else:
+            if self.last_receipt_at is None or live.occurred_at > self.last_receipt_at:
+                self.last_receipt_at = live.occurred_at
+
+    def _fold_into_bucket(self, sequence: int, live: _LiveDelta) -> None:
+        start = (live.event_time_ms // BUCKET_MS) * BUCKET_MS
+        bucket = self._buckets.get(start)
+        if bucket is None:
+            self._buckets[start] = CorrectionBucket(
+                bucket_start_ms=start,
+                bucket_end_ms=start + BUCKET_MS,
+                min_sequence=sequence,
+                max_sequence=sequence,
+                delta_sum=live.signed_delta,
+                count=1,
+            )
+            return
+        bucket.min_sequence = min(bucket.min_sequence, sequence)
+        bucket.max_sequence = max(bucket.max_sequence, sequence)
+        bucket.delta_sum += live.signed_delta
+        bucket.count += 1
+
+    def _add_consumption(self, event_time_ms: int, magnitude: Decimal) -> None:
+        start = (event_time_ms // BUCKET_MS) * BUCKET_MS
+        current = self._consumption_ring.get(start, _ZERO)
+        self._consumption_ring[start] = current + magnitude
+        self._prune_consumption_ring()
+
+    def _prune_consumption_ring(self) -> None:
+        floor_ms = self._latest_event_ms - CONSUMPTION_WINDOW_MS
+        for start in [s for s in self._consumption_ring if s + BUCKET_MS <= floor_ms]:
+            self._consumption_ring.pop(start)
+
+    # -- settlement ------------------------------------------------------
+
+    def apply_settlement(
+        self,
+        message: SettlementMessage,
+        *,
+        store_id: str,
+        ingredient_id: str,
+        as_of: datetime,
+    ) -> InventoryStateRecord | None:
+        if message.settlement_version <= self.settlement_version:
+            return None  # 오래된 correction version -- 무시
+
+        self.settled_sequence = message.settled_sequence
+        self.settled_quantity = message.settled_quantity
+        self.settlement_version = message.settlement_version
+        self.last_applied_sequence = max(
+            self.last_applied_sequence, message.settled_sequence
+        )
+
+        for start in list(self._buckets):
+            bucket = self._buckets[start]
+            if bucket.min_sequence <= message.settled_sequence:
+                # 전부/일부 정산됨 -> 그 효과는 이제 base 안에 있음
+                if bucket.max_sequence > message.settled_sequence:
+                    self.straddle_drops += 1
+                self._buckets.pop(start)
+
+        drained = self._tracker.apply_settlement(message.settled_sequence)
+        for seq in drained:
+            live = self._buffered.pop(seq, None)
+            if live is None or seq <= message.settled_sequence:
+                continue
+            self.last_applied_sequence = max(self.last_applied_sequence, seq)
+            self._fold_into_bucket(seq, live)
+            if live.kind is MovementKind.CONSUMPTION:
+                self._add_consumption(live.event_time_ms, -live.signed_delta)
+
+        return self._snapshot(store_id, ingredient_id, as_of)
+
+    # -- projection ------------------------------------------------------
+    # projection = settled_quantity + 남아있는 모든 bucket의 delta_sum 합.
+    # apply_settlement이 cutoff 이하 bucket을 이미 제거하므로 위 식이 성립한다.
+
+    def current_quantity_projection(self) -> Decimal:
+        live_delta = sum(
+            (b.delta_sum for b in self._buckets.values()), start=_ZERO
+        )
+        return self.settled_quantity + live_delta
+
+    def recent_consumption_quantity_1h(self) -> Decimal:
+        floor_ms = self._latest_event_ms - CONSUMPTION_WINDOW_MS
+        total = sum(
+            (
+                magnitude
+                for start, magnitude in self._consumption_ring.items()
+                if start + BUCKET_MS > floor_ms
+            ),
+            start=_ZERO,
+        )
+        return total if total > _ZERO else _ZERO
+
+    def _snapshot(
+        self, store_id: str, ingredient_id: str, as_of: datetime
+    ) -> InventoryStateRecord:
+        return InventoryStateRecord(
+            store_id=store_id,
+            ingredient_id=ingredient_id,
+            current_quantity_projection=self.current_quantity_projection(),
+            unit=self.unit or "",
+            recent_consumption_quantity_1h=self.recent_consumption_quantity_1h(),
+            last_applied_sequence=self.last_applied_sequence,
+            settled_sequence=self.settled_sequence,
+            settled_quantity=self.settled_quantity,
+            settlement_version=self.settlement_version,
+            provisional_updated_at=as_of,
+            last_receipt_at=self.last_receipt_at,
+        )
+
+    # -- 리포팅 -----------------------------------------------------
+
+    @property
+    def unresolved_gap_count(self) -> int:
+        return self._tracker.unresolved_gap_count
+
+    @property
+    def max_seen_sequence(self) -> int:
+        return self._tracker.max_seen_sequence
+
+    @property
+    def last_contiguous_sequence(self) -> int:
+        return self._tracker.last_contiguous_sequence
+
+    def bucket_count(self) -> int:
+        return len(self._buckets)

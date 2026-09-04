@@ -13,3 +13,20 @@ module "streaming" {
   environment     = var.environment
   lake_bucket_arn = module.storage.lake_bucket_arn
 }
+
+# TRE-25: Kinesis → Managed Flink → DynamoDB realtime serving projection + settlement state
+module "realtime" {
+  source = "../../modules/realtime"
+
+  project_name = var.project_name
+  environment  = var.environment
+  aws_region   = var.aws_region
+
+  kinesis_events_stream_arn  = module.streaming.kinesis_stream_arn
+  kinesis_events_stream_name = module.streaming.kinesis_stream_name
+
+  lake_bucket_arn  = module.storage.lake_bucket_arn
+  lake_bucket_name = module.storage.lake_bucket_name
+
+  app_bundle_s3_key = var.flink_app_bundle_s3_key
+}
