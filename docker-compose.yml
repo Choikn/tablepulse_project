@@ -16,24 +16,6 @@ services:
       retries: 20
       start_period: 3s
 
-  bootstrap:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-    entrypoint: ["python", "backend/scripts/bootstrap_postgres.py"]
-    environment:
-      DATABASE_URL: postgresql+psycopg://restaurant:restaurant@postgres:5432/restaurant
-      MASTER_DATA_DIR: /inputs/master
-      SNAPSHOT_PATH: /inputs/snapshot/snapshot.json
-      TIMEZONE: Asia/Seoul
-    volumes:
-      - ./generator/seeds/restaurant:/inputs/master:ro
-      - ${HISTORICAL_SNAPSHOT_PATH:?Set HISTORICAL_SNAPSHOT_PATH to a completed Historical run snapshot.json}:/inputs/snapshot/snapshot.json:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: "no"
-
   backend:
     build:
       context: .
@@ -46,8 +28,8 @@ services:
       TIMEZONE: Asia/Seoul
       RUN_ID: local-postgres-backend-d7g
     depends_on:
-      bootstrap:
-        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD
@@ -82,8 +64,8 @@ services:
     volumes:
       - backend-events:/runtime/events
     depends_on:
-      bootstrap:
-        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
   realtime-producer:

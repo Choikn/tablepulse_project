@@ -22,10 +22,19 @@ output "application_ecs_cluster_name" {
   value = module.application_runtime.ecs_cluster_name
 }
 
+output "bootstrap_task_definition_arn" {
+  description = "RunTask target for RDS migration, Master Data and Historical Snapshot bootstrap"
+  value       = module.application_runtime.bootstrap_task_definition_arn
+}
+
 output "rds_postgres_address" {
   value = module.database.address
 }
 
 output "github_actions_cd_role_arn" {
   value = aws_iam_role.github_actions_cd.arn
+}
+
+output "github_actions_runtime_deploy_role_arn" {
+  value = aws_iam_role.github_actions_runtime_deploy.arn
 }

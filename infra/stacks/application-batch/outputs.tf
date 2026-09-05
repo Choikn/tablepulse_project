@@ -13,6 +13,11 @@ output "glue_database_name" {
   value       = aws_glue_catalog_database.lake.name
 }
 
+output "bronze_historical_table_name" {
+  description = "run_id-scoped Historical Bronze Athena table"
+  value       = aws_glue_catalog_table.bronze_historical.name
+}
+
 output "athena_workgroup_name" {
   description = "Historical smoke 및 periodic batch용 Athena WorkGroup 이름"
   value       = aws_athena_workgroup.batch.name
@@ -49,6 +54,11 @@ output "silver_etl_ecr_repository_url" {
 output "silver_batch_state_machine_arn" {
   description = "TRE-26 Bronze -> Silver canonical batch Step Functions(Express) ARN"
   value       = module.batch.state_machine_arn
+}
+
+output "historical_silver_rebuild_state_machine_arn" {
+  description = "Historical subset replacement용 Standard Step Functions ARN"
+  value       = module.batch.historical_rebuild_state_machine_arn
 }
 
 output "silver_batch_schedule_arn" {

@@ -63,7 +63,9 @@ module "application_runtime" {
   database_master_secret_arn      = module.database.master_user_secret_arn
   kinesis_stream_name             = data.terraform_remote_state.realtime.outputs.kinesis_stream_name
   kinesis_stream_arn              = data.terraform_remote_state.realtime.outputs.kinesis_stream_arn
+  lake_bucket_arn                 = data.terraform_remote_state.realtime.outputs.lake_bucket_arn
   backend_image_tag               = var.backend_image_tag
+  generator_image_tag             = var.generator_image_tag
   backend_desired_count           = var.backend_desired_count
   outbox_worker_desired_count     = var.outbox_worker_desired_count
   realtime_producer_desired_count = var.realtime_producer_desired_count
@@ -86,4 +88,13 @@ resource "aws_vpc_security_group_ingress_rule" "postgres_from_outbox_worker" {
   to_port                      = 5432
   ip_protocol                  = "tcp"
   description                  = "PostgreSQL from Outbox Worker ECS tasks"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "postgres_from_bootstrap_task" {
+  security_group_id            = module.database.security_group_id
+  referenced_security_group_id = module.application_runtime.bootstrap_task_security_group_id
+  from_port                    = 5432
+  to_port                      = 5432
+  ip_protocol                  = "tcp"
+  description                  = "PostgreSQL from one-off Bootstrap ECS tasks"
 }

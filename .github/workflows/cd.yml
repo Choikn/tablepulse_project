@@ -11,12 +11,11 @@ on:
       - ".github/workflows/cd.yml"
   workflow_dispatch:
 
-# This workflow publishes immutable image artifacts only. ECS service rollout
-# remains a separate Terraform-controlled operation so that the task definition
-# image tag in Terraform state cannot silently drift. AWS_CD_ROLE_ARN and the
-# ECR repository variables are managed by the application-runtime Terraform stack.
+# This workflow publishes immutable images, records their tags in the Terraform
+# source of truth, then rolls out only the ECS task definitions/services that
+# consume those tags.  ECS is never updated directly outside Terraform.
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 concurrency:
@@ -28,7 +27,7 @@ env:
 
 jobs:
   build-and-push:
-    name: Build and push immutable images
+    name: Build, record, and deploy immutable images
     runs-on: ubuntu-latest
 
     steps:
@@ -37,11 +36,12 @@ jobs:
       - name: Validate required repository variables
         env:
           AWS_CD_ROLE_ARN: ${{ vars.AWS_CD_ROLE_ARN }}
+          AWS_RUNTIME_DEPLOY_ROLE_ARN: ${{ vars.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
           ECR_BACKEND_REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY }}
           ECR_GENERATOR_REPOSITORY: ${{ vars.ECR_GENERATOR_REPOSITORY }}
         shell: bash
         run: |
-          for name in AWS_CD_ROLE_ARN ECR_BACKEND_REPOSITORY ECR_GENERATOR_REPOSITORY; do
+          for name in AWS_CD_ROLE_ARN AWS_RUNTIME_DEPLOY_ROLE_ARN ECR_BACKEND_REPOSITORY ECR_GENERATOR_REPOSITORY; do
             if [ -z "${!name}" ]; then
               echo "Missing GitHub Actions variable: $name" >&2
               exit 1
@@ -88,6 +88,52 @@ jobs:
           docker push "$image"
           echo "image=$image" >> "$GITHUB_OUTPUT"
 
+      - name: Record deployed image tags in Terraform configuration
+        env:
+          BACKEND_TAG: sha-${{ github.sha }}
+          GENERATOR_TAG: sha-${{ github.sha }}
+        shell: bash
+        run: |
+          tfvars="infra/stacks/application-runtime/terraform.tfvars"
+          sed -i -E "s|^(backend_image_tag[[:space:]]*=[[:space:]]*).*$|\\1\"${BACKEND_TAG}\"|" "$tfvars"
+          sed -i -E "s|^(generator_image_tag[[:space:]]*=[[:space:]]*).*$|\\1\"${GENERATOR_TAG}\"|" "$tfvars"
+
+          if git diff --quiet -- "$tfvars"; then
+            echo "Image tags already match Terraform configuration."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$tfvars"
+          git commit -m "chore(deploy): record runtime images for ${GITHUB_SHA}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Configure deployment credentials through GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
+        with:
+          role-to-assume: ${{ vars.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+        with:
+          terraform_version: "1.11.0"
+          terraform_wrapper: false
+
+      - name: Roll out Terraform-managed runtime images
+        working-directory: infra/stacks/application-runtime
+        shell: bash
+        run: |
+          terraform init -input=false -lockfile=readonly
+          terraform apply -input=false -auto-approve -refresh=false \
+            -target=module.application_runtime.aws_ecs_task_definition.backend_api \
+            -target=module.application_runtime.aws_ecs_task_definition.outbox_worker \
+            -target=module.application_runtime.aws_ecs_task_definition.bootstrap \
+            -target=module.application_runtime.aws_ecs_task_definition.realtime_producer \
+            -target=module.application_runtime.aws_ecs_service.backend_api \
+            -target=module.application_runtime.aws_ecs_service.outbox_worker \
+            -target=module.application_runtime.aws_ecs_service.realtime_producer
+
       - name: Publish image references
         shell: bash
         run: |
@@ -97,5 +143,5 @@ jobs:
             echo "- Backend / Outbox Worker: \`${{ steps.backend.outputs.image }}\`"
             echo "- Generator / Realtime Producer: \`${{ steps.generator.outputs.image }}\`"
             echo
-            echo "Both repositories use immutable Git commit tags. ECS rollout is intentionally not part of this workflow."
+            echo "Both repositories use immutable Git commit tags. The workflow records the deployed tags in Terraform and rolls out the affected ECS task definitions/services."
           } >> "$GITHUB_STEP_SUMMARY"

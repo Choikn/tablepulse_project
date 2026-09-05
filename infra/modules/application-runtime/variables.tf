@@ -53,8 +53,19 @@ variable "kinesis_stream_arn" {
   type = string
 }
 
+variable "lake_bucket_arn" {
+  description = "Data lake bucket ARN; Bootstrap task reads completed Historical snapshots from its bootstrap prefix"
+  type        = string
+}
+
 variable "backend_image_tag" {
   description = "Immutable ECR image tag to deploy; replace bootstrap before scaling services above zero"
+  type        = string
+  default     = "bootstrap"
+}
+
+variable "generator_image_tag" {
+  description = "Immutable Generator image tag for the Realtime Producer task definition"
   type        = string
   default     = "bootstrap"
 }

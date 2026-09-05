@@ -140,21 +140,30 @@ DynamoDB Realtime State
 → Decision Service
 ```
 
-로컬 Backend bootstrap에는 완료된 Historical run의 Snapshot 경로가 반드시 필요하다.
-`HISTORICAL_SNAPSHOT_PATH`를 지정하지 않으면 Compose는 시작 전에 실패한다.
+새 로컬 PostgreSQL volume을 초기화할 때만 완료된 Historical run의 Snapshot 경로가 필요하다.
+bootstrap은 일반 서비스 기동과 분리되어 있으므로, 이미 초기화된 DB에서는 Snapshot 없이
+Backend, Outbox Worker, Realtime Producer를 시작할 수 있다.
 
 ```bash
 HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.bootstrap.yml \
+  run --build --rm bootstrap
+
 docker compose up --build -d
 ```
 
-Realtime Producer까지 함께 실행하려면 Compose profile을 명시한다. 기본 local 경로에서
-Outbox Worker는 Kinesis가 아니라 `backend-events` volume의 `events.jsonl`에 Event를
-기록한다.
+기본 local 경로에서 Outbox Worker는 Kinesis가 아니라 `backend-events` volume의
+`events.jsonl`에 Event를 기록한다.
+
+이미 실행 중인 Backend/Outbox Worker를 유지한 채 Realtime Producer만 시작하거나
+재빌드할 때는 반드시 `--no-deps`를 사용한다. 그렇지 않으면 기본 Compose 설정이
+Outbox Worker를 다시 만들면서 publisher가 `file`로 되돌아갈 수 있다.
 
 ```bash
-HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
-docker compose --profile realtime-producer up --build -d
+docker compose --profile realtime-producer \
+  up --no-deps --build -d realtime-producer
 ```
 
 Producer와 local Outbox 결과는 다음처럼 확인할 수 있다.
@@ -162,6 +171,44 @@ Producer와 local Outbox 결과는 다음처럼 확인할 수 있다.
 ```bash
 docker compose logs --tail=100 realtime-producer
 docker compose exec outbox-worker tail -n 20 /runtime/events/events.jsonl
+```
+
+### Local Kinesis Publisher
+
+AWS Kinesis → Firehose → S3 Bronze를 검증할 때는 `docker-compose.kinesis.yml`
+override가 Outbox Worker의 `EVENT_PUBLISHER=kinesis`와 AWS credential mount를 제공한다.
+기본 `docker compose up`만 실행하면 Worker가 `file` publisher로 돌아갈 수 있으므로,
+Kinesis Worker를 생성하거나 전체 서비스를 다시 올리는 모든 명령에는 이 override를
+함께 사용한다.
+
+```bash
+KINESIS_STREAM_NAME=tablepulse-restaurant-events \
+AWS_REGION=ca-central-1 \
+AWS_CONFIG_DIR=/home/amoneynous/.aws \
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.kinesis.yml \
+  --profile realtime-producer \
+  up --build -d
+```
+
+Kinesis Worker만 복구하거나 재생성할 때는 다음 명령을 사용한다.
+
+```bash
+KINESIS_STREAM_NAME=tablepulse-restaurant-events \
+AWS_REGION=ca-central-1 \
+AWS_CONFIG_DIR=/home/amoneynous/.aws \
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.kinesis.yml \
+  up -d --force-recreate outbox-worker
+```
+
+현재 publisher는 다음으로 확인한다.
+
+```bash
+docker compose exec outbox-worker sh -lc \
+  'printf "EVENT_PUBLISHER=%s\\nKINESIS_STREAM_NAME=%s\\n" "$EVENT_PUBLISHER" "$KINESIS_STREAM_NAME"'
 ```
 
 Realtime Producer는 Backend Master reference를 startup 시 읽어 traffic 및 menu demand를
@@ -206,9 +253,8 @@ GitHub = HOW / Technical Source of Truth
 - Docker Compose local E2E
 
 로컬 Compose는 기본적으로 Outbox Event를 Docker volume의 JSONL로 publish한다.
-AWS Kinesis → Firehose → S3 Bronze 검증은
-[`backend/README.md`](backend/README.md)의 `docker-compose.kinesis.yml` override
-절차를 사용한다. AWS credential은 repository에 저장하지 않는다.
+AWS Kinesis → Firehose → S3 Bronze 검증은 위 `Local Kinesis Publisher` 절차를
+사용한다. AWS credential은 repository에 저장하지 않는다.
 
 진행 중 또는 다음 구현 대상:
 

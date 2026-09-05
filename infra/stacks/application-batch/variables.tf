@@ -37,3 +37,9 @@ variable "silver_batch_schedule_timezone" {
   type        = string
   default     = "Asia/Seoul"
 }
+
+variable "silver_etl_image_tag" {
+  description = "Silver ETL Lambda에 배포할 ECR image tag. smoke/replay는 immutable-style tag를 사용한다."
+  type        = string
+  default     = "latest"
+}

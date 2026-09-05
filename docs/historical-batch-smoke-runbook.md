@@ -83,6 +83,121 @@ Bronze에서 `event_id` dedup을 수행하지 않는다.
 
 ## 4. Bronze → Silver Smoke
 
+현재 Silver ETL은 `historical_run` 입력 모드로 완료된 Historical run 하나를
+명시적으로 처리한다. `_SUCCESS` marker가 없으면 Lambda가 실행을 거부한다.
+
+```json
+{
+  "input_mode": "historical_run",
+  "historical_run_id": "<run_id>",
+  "processing_run_id": "historical-smoke-<date>-01"
+}
+```
+
+`processing_run_id`는 Smoke/Replay 실행 lineage다. 동일 값을 사용해 같은 run을
+재실행하면 Fact row가 중복 생성되지 않아야 한다.
+
+### 실행 명령
+
+Historical Silver ETL은 `application-batch` Stack의 Express Step Functions로
+실행한다. 아래 명령은 Terraform output에서 현재 State Machine ARN을 읽으므로
+ARN을 문서나 shell history에 고정하지 않는다.
+
+```bash
+aws stepfunctions start-sync-execution \
+  --state-machine-arn "$(terraform -chdir=infra/stacks/application-batch output -raw silver_batch_state_machine_arn)" \
+  --input '{
+    "input_mode": "historical_run",
+    "historical_run_id": "<run_id>",
+    "processing_run_id": "historical-smoke-YYYYMMDD-01"
+  }'
+```
+
+예를 들어 현재 검증한 `20260801-34` run은
+`processing_run_id=historical-smoke-20260905-01`로 처리됐다. Lambda 직접 호출도
+가능하지만, 팀의 수동 Smoke/Replay는 Step Functions 경로를 사용해 execution
+lineage를 함께 남기는 것을 기본으로 한다.
+
+### 재실행과 데이터 변경 정책
+
+다음 경우를 구분한다.
+
+| 상황 | 현재 지원하는 처리 | `processing_run_id` |
+| --- | --- | --- |
+| 같은 Bronze run의 idempotency 확인 | 같은 `historical_run_id`를 다시 실행한다. Fact Grain key upsert로 duplicate row를 만들지 않는다. | 같은 값 사용 |
+| ETL 코드 수정 후 같은 Bronze를 다시 해석 | 같은 `historical_run_id`를 다시 실행한다. 동일 Fact key의 값은 upsert 대상이 된다. | 새 값 사용 |
+| Generator/Event 원본 자체가 달라짐 | 기존 Historical prefix를 overwrite하지 않고 **새 `run_id`**로 생성·upload 후 처리한다. | 새 값 사용 |
+
+Historical uploader는 publish 완료된 `run_id`의 overwrite를 기본적으로 거부한다.
+따라서 이미 publish한 run을 수정된 원본으로 조용히 바꾸면 안 된다. 새 run은
+별도 lineage다.
+
+원본 Event 삭제, transform 수정 또는 새 Historical run으로의 교체는 일반
+`historical_run` upsert가 아니라 **Historical subset rebuild**를 사용한다.
+이 rebuild는 Silver 전체를 read+union+overwrite하지 않는다.
+
+```text
+Immutable Historical Bronze
+→ candidate Parquet build (S3)
+→ validation
+→ source=historical-generator AND run_id=<replace_historical_run_id>
+  subset만 Iceberg transaction에서 DELETE + add_files
+→ 5개 Fact 검증
+→ GoldReady
+```
+
+Candidate는 다음 실행 artifact다. 소비자나 Gold가 candidate를 직접 읽지 않는다.
+
+```text
+silver/<fact>/data/rebuild/<processing_run_id>/...
+system/batch-artifacts/silver-rebuild/<processing_run_id>/manifest.json
+```
+
+동일 Fact table에서 subset delete와 검증된 candidate file 등록은 **하나의
+Iceberg transaction**으로 commit한다. `DELETE` 후 별도의 `APPEND` commit을
+만들지 않는다. 성공한 candidate Parquet은 해당 Fact의 정상 Iceberg data file이므로
+삭제하지 않는다. 실패한 candidate만 orphan cleanup 대상이다.
+
+### Historical subset rebuild 실행
+
+Rebuild는 Express batch가 아니라 Standard Step Functions를 사용한다. Historical
+candidate build가 5분을 넘을 수 있기 때문이다.
+
+```bash
+aws stepfunctions start-execution \
+  --state-machine-arn "$(terraform -chdir=infra/stacks/application-batch output -raw historical_silver_rebuild_state_machine_arn)" \
+  --input '{
+    "input_mode": "historical_rebuild",
+    "historical_run_id": "<candidate_bronze_run_id>",
+    "replace_historical_run_id": "<current_silver_historical_run_id>",
+    "processing_run_id": "historical-rebuild-YYYYMMDD-01",
+    "transform_version": "<git-sha-or-transform-version>"
+  }'
+```
+
+같은 Bronze run을 transform 수정 후 다시 처리할 때는 두 run id가 같을 수 있다.
+
+```text
+historical_run_id = 20260801-34
+replace_historical_run_id = 20260801-34
+```
+
+manifest에는 candidate count, validation result, 각 Fact의 before/after Iceberg
+snapshot, publish/rollback 상태가 남는다. 이는 logical `release_id`가 아니라
+한 번의 batch execution/recovery artifact다.
+
+5개 Iceberg table은 multi-table atomic commit을 제공하지 않는다. 따라서 workflow는
+Gold를 모든 Fact publish와 verify 뒤에만 허용한다. 중간 publish 실패 시 이미
+publish한 Fact는 각각의 publish 직전 snapshot으로 reverse rollback한다. 단, 그
+Fact에 rebuild commit 뒤 Backend 등 다른 writer가 commit했다면 snapshot rollback은
+그 새 row를 지울 수 있으므로 **rollback을 거부하고 FAILED/gated 상태로 남긴다.**
+그 경우 manifest를 기준으로 targeted subset compensation을 수행한다.
+
+Historical candidate build는 Event 한 건 → Fact별 bounded buffer → Parquet flush
+방식을 사용한다. 전체 Fact를 Lambda list/Arrow table에 materialize하지 않는다.
+기존 full replay 실측은 약 543초, 1GB Lambda에서 약 843MB였으므로 rebuild Lambda
+timeout은 900초로 두고 candidate build의 runtime/memory를 계속 관측한다.
+
 대상 mapping:
 
 ```text

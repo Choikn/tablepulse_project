@@ -28,6 +28,12 @@ variable "backend_image_tag" {
   default     = "bootstrap"
 }
 
+variable "generator_image_tag" {
+  description = "Realtime Producer task definition에 사용할 immutable Generator ECR tag"
+  type        = string
+  default     = "bootstrap"
+}
+
 variable "backend_desired_count" {
   description = "RDS migration/master/snapshot bootstrap 완료 전에는 0 유지"
   type        = number

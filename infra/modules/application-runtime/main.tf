@@ -55,6 +55,12 @@ resource "aws_cloudwatch_log_group" "realtime_producer" {
   tags              = var.tags
 }
 
+resource "aws_cloudwatch_log_group" "bootstrap" {
+  name              = "/ecs/${local.name_prefix}/bootstrap"
+  retention_in_days = 14
+  tags              = var.tags
+}
+
 resource "aws_ecs_cluster" "application" {
   name = "${local.name_prefix}-application"
 
@@ -109,6 +115,12 @@ resource "aws_iam_role" "outbox_worker" {
   tags               = var.tags
 }
 
+resource "aws_iam_role" "bootstrap" {
+  name               = "${local.name_prefix}-bootstrap"
+  assume_role_policy = data.aws_iam_policy_document.task_assume_role.json
+  tags               = var.tags
+}
+
 data "aws_iam_policy_document" "database_secret" {
   statement {
     actions   = ["secretsmanager:GetSecretValue"]
@@ -133,6 +145,19 @@ resource "aws_iam_role_policy" "outbox_kinesis" {
   name   = "${local.name_prefix}-outbox-kinesis-publish"
   role   = aws_iam_role.outbox_worker.id
   policy = data.aws_iam_policy_document.outbox_kinesis.json
+}
+
+data "aws_iam_policy_document" "bootstrap_snapshot_read" {
+  statement {
+    actions   = ["s3:GetObject"]
+    resources = ["${var.lake_bucket_arn}/bootstrap-snapshots/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "bootstrap_snapshot_read" {
+  name   = "${local.name_prefix}-bootstrap-snapshot-read"
+  role   = aws_iam_role.bootstrap.id
+  policy = data.aws_iam_policy_document.bootstrap_snapshot_read.json
 }
 
 resource "aws_security_group" "alb" {
@@ -197,6 +222,21 @@ resource "aws_security_group" "outbox_worker_task" {
 resource "aws_security_group" "realtime_producer_task" {
   name        = "${local.name_prefix}-realtime-producer-task"
   description = "Realtime Producer task with no inbound traffic"
+  vpc_id      = var.vpc_id
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = var.tags
+}
+
+resource "aws_security_group" "bootstrap_task" {
+  name        = "${local.name_prefix}-bootstrap-task"
+  description = "One-off PostgreSQL migration and Historical Snapshot bootstrap task"
   vpc_id      = var.vpc_id
 
   egress {
@@ -315,6 +355,48 @@ resource "aws_ecs_task_definition" "outbox_worker" {
   tags = var.tags
 }
 
+# One-off task only; this is intentionally not an ECS Service. An operator or
+# deployment workflow runs a selected Historical snapshot through RunTask before
+# Backend API and Outbox Worker desired counts are raised above zero.
+#
+# The task reuses the Backend image, which includes stable Master seed data.
+# Operators supply SNAPSHOT_S3_URI as a RunTask override for the selected
+# Historical snapshot; the script downloads it before invoking the existing
+# snapshot bootstrap flow.
+resource "aws_ecs_task_definition" "bootstrap" {
+  family                   = "${local.name_prefix}-bootstrap"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = "512"
+  memory                   = "1024"
+  execution_role_arn       = aws_iam_role.task_execution.arn
+  task_role_arn            = aws_iam_role.bootstrap.arn
+
+  container_definitions = jsonencode([
+    {
+      name       = "bootstrap"
+      image      = local.image_uri
+      essential  = true
+      entryPoint = ["python", "backend/scripts/bootstrap_postgres.py"]
+      environment = concat(local.common_environment, [
+        { name = "MASTER_DATA_DIR", value = "/app/generator/seeds/restaurant" },
+        { name = "SNAPSHOT_PATH", value = "/tmp/tablepulse-bootstrap/snapshot.json" },
+      ])
+      secrets = local.database_secret
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          awslogs-group         = aws_cloudwatch_log_group.bootstrap.name
+          awslogs-region        = var.aws_region
+          awslogs-stream-prefix = "ecs"
+        }
+      }
+    }
+  ])
+
+  tags = var.tags
+}
+
 resource "aws_ecs_task_definition" "realtime_producer" {
   family                   = "${local.name_prefix}-realtime-producer"
   requires_compatibilities = ["FARGATE"]
@@ -326,7 +408,7 @@ resource "aws_ecs_task_definition" "realtime_producer" {
   container_definitions = jsonencode([
     {
       name      = "realtime-producer"
-      image     = "${aws_ecr_repository.generator_runtime.repository_url}:${var.backend_image_tag}"
+      image     = "${aws_ecr_repository.generator_runtime.repository_url}:${var.generator_image_tag}"
       essential = true
       environment = [
         { name = "MODE", value = "realtime" },

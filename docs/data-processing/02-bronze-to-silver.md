@@ -24,7 +24,7 @@ Silver canonicalization은 `event_id`를 기준으로 idempotent하게 처리한
 
 ## 2. 공통 Lineage
 
-각 Silver Fact에는 원본 Event를 추적할 수 있도록 다음 정보를 유지한다.
+각 Silver Fact에는 원본 Event와 transform 실행을 추적할 수 있도록 다음 정보를 유지한다.
 
 ```text
 event_id
@@ -33,9 +33,12 @@ run_id
 event_schema_version
 ingested_at
 processed_at
+processing_run_id
 ```
 
 `event_schema_version`에는 원본 EventEnvelope의 `schema_version`을 기록한다.
+`processing_run_id`는 동일 Bronze 범위를 처리한 Batch 실행 lineage다. business
+event의 identity가 아니며, `event_id`와 혼용하지 않는다.
 
 ## 3. `fact_order`
 
@@ -216,6 +219,53 @@ Silver에서는 다음을 수행한다.
 - invalid Event를 정상 Fact에 섞지 않음
 
 Sequence gap이나 out-of-order arrival은 재고 정확성 판단에 사용하지만, 그 이유만으로 Contract상 valid한 원본 Event를 삭제하지 않는다.
+
+### 입력 범위와 재실행
+
+Silver ETL은 두 가지 Bronze 입력 범위를 지원한다.
+
+```text
+realtime_date (기본)
+→ target_date의 Realtime Bronze prefix를 처리
+
+historical_run
+→ historical_run_id 전체 Historical Bronze prefix를 처리
+```
+
+`historical_run`은 `bronze/historical/run_id=<run_id>/_SUCCESS`가 존재하는
+완료된 Historical publish만 처리한다. 이 marker가 없으면 partial Historical
+run을 분석 입력으로 사용하지 않는다.
+
+동일 Bronze 범위와 동일 `processing_run_id`를 다시 실행해도 Fact의 Grain별
+upsert key 때문에 중복 Fact 행이 추가되지 않는다. `processed_at`은 기존 Fact가
+있으면 최초 처리 시각을 유지한다. 다른 `processing_run_id`는 별도 transform
+lineage를 나타내며, replay 범위와 Fact identity는 바꾸지 않는다.
+
+### Historical subset replacement
+
+Historical correction/rebuild는 Silver 전체 overwrite가 아니라 기존 lineage로
+식별되는 subset만 교체한다.
+
+```text
+source = historical-generator
+AND run_id = replace_historical_run_id
+```
+
+새 candidate는 먼저 S3 Parquet artifact로 생성·검증한다. 검증이 끝나기 전에는
+Current Silver snapshot을 변경하지 않는다. Fact별 publish는 동일 Iceberg
+transaction 안에서 subset `DELETE`와 candidate `add_files()`를 함께 commit한다.
+따라서 같은 Fact table에서는 Historical old subset이 사라진 뒤 candidate가 별도
+commit으로 늦게 들어오는 상태가 없다.
+
+이 과정은 `release_id`, active view, full-table overwrite를 사용하지 않는다.
+Backend source row를 application이 read+union해 재작성하지도 않는다. Iceberg의
+copy-on-write delete가 mixed file에서 delete predicate에 맞는 Historical row만
+제거하고 Backend row는 그대로 보존한다.
+
+Iceberg commit과 rollback은 table 단위다. 다섯 Fact의 중간 상태는 workflow가
+Gold 실행을 gate해 외부 분석 결과로 사용하지 않는다. 이전 snapshot rollback은
+후속 writer가 없는 경우의 단기 복구 수단이며, 후속 Backend commit이 확인되면
+그 row 유실을 막기 위해 자동 snapshot rollback을 수행하지 않는다.
 
 ## 10. 다음 단계
 

@@ -58,7 +58,10 @@ resource "aws_lambda_function" "silver_etl" {
   role          = aws_iam_role.lambda_execution.arn
   package_type  = "Image"
   image_uri     = "${aws_ecr_repository.silver_etl.repository_url}:${var.silver_etl_image_tag}"
-  timeout       = 600
+  # Historical candidate build is bounded-memory but still scans a complete
+  # run. The measured legacy replay was ~543 seconds, so leave recovery room
+  # without changing the normal scheduled batch semantics.
+  timeout       = 900
   memory_size   = 1024
 
   environment {

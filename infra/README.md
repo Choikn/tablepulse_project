@@ -88,8 +88,33 @@ GitHub Actions image CD Role
 ```
 
 Backend와 Outbox Worker는 같은 backend image를 사용하고, Realtime Producer는 generator
-image를 사용한다. CD workflow는 image를 publish할 뿐 ECS task definition rollout은 자동으로
-수행하지 않는다.
+image를 사용한다. CD workflow는 immutable image를 publish하고, 배포된 tag를 Terraform
+configuration에 기록한 뒤 ECS task definition rollout까지 수행한다.
+
+### AWS 초기 Bootstrap
+
+RDS는 private subnet에 있고 Backend/Outbox 서비스는 빈 operational DB를 대상으로 시작하면
+안 된다. 따라서 초기 배포는 아래 순서를 따른다.
+
+```text
+1. Backend image publish (Stable Master seed 포함)
+2. application-runtime apply: Bootstrap task 정의, Backend/Outbox desired_count=0
+3. Bootstrap RunTask: SNAPSHOT_S3_URI 지정
+   → Alembic migration
+   → PostgreSQL Master seed bootstrap
+   → Historical final snapshot bootstrap
+4. Bootstrap task 성공 확인
+5. application-runtime apply: Backend API=1, Outbox Worker=1, Realtime Producer=0
+```
+
+Bootstrap task의 `SNAPSHOT_S3_URI`는 `s3://<lake-bucket>/bootstrap-snapshots/run_id=<run_id>/snapshot.json`
+형식이다. Stable Master는 image의 `generator/seeds/restaurant`에 포함되며, snapshot은 task role의
+S3 read 권한으로 내려받는다. 로컬 Compose는 이 경로를 사용하지 않고 `SNAPSHOT_PATH` bind mount를
+계속 사용한다.
+
+Master seed 변경, 새 Historical snapshot 적용, 기존 RDS reset 같은 후속 운영 절차는 별도 runbook으로
+명시한 뒤 수행한다. 현재 one-off task는 최초 RDS 초기화를 위한 경로이며, 서비스가 실행 중인 DB에
+snapshot을 덮어쓰는 자동 배포 메커니즘이 아니다.
 
 ### application-batch
 
@@ -142,12 +167,20 @@ output만 참조한다.
 | --- | --- | --- |
 | `AWS_CI_ROLE_ARN` | `bootstrap` | Pull Request Terraform Plan. AWS read/state lock 중심 권한 |
 | `AWS_CD_ROLE_ARN` | `application-runtime` | main branch의 container image publish Role |
+| `AWS_RUNTIME_DEPLOY_ROLE_ARN` | `application-runtime` | main branch에서 Runtime image tag를 Terraform apply하는 Role |
 | `ECR_BACKEND_REPOSITORY` | `application-runtime` | Backend/Outbox image repository name |
 | `ECR_GENERATOR_REPOSITORY` | `application-runtime` | Generator/Realtime Producer image repository name |
 
-`AWS_CD_ROLE_ARN`은 `AWS_CI_ROLE_ARN`을 재사용하지 않는다. CD Role은 GitHub main branch
-workflow만 Assume할 수 있고, `application-runtime`이 만든 두 ECR repository에만 image push
-권한을 가진다.
+`AWS_CD_ROLE_ARN`은 `AWS_CI_ROLE_ARN`을 재사용하지 않는다. CD publish Role은 GitHub main
+branch workflow만 Assume할 수 있고, `application-runtime`이 만든 두 ECR repository에만 image
+push 권한을 가진다. `AWS_RUNTIME_DEPLOY_ROLE_ARN`은 별도 Role이며, application-runtime state와
+해당 ECS task definition/service rollout만 수행한다.
+
+`.github/workflows/cd.yml`은 immutable `sha-<commit>` image를 ECR에 push한 뒤 그 tag를
+`infra/stacks/application-runtime/terraform.tfvars`에 commit한다. 이어서 Terraform이 task
+definition과 ECS service를 갱신한다. 이 순서를 통해 ECS를 Terraform 밖에서 직접 변경하지 않고,
+다음 수동 `terraform plan`이 이전 image tag로 rollback을 제안하는 상태를 방지한다. GitHub Actions
+bot의 main branch push가 branch protection에 의해 허용되어야 한다.
 
 Repository name은 Bootstrap remote-state output의 `github_org`, `github_repo`를 기준으로
 사용한다. Bootstrap이 Application Runtime state를 역으로 읽지는 않는다.

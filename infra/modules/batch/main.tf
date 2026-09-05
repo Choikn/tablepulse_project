@@ -42,8 +42,112 @@ resource "aws_sfn_state_machine" "silver_batch" {
         Type     = "Task"
         Resource = var.silver_etl_lambda_arn
         Parameters = {
-          "target_date.$"  = "$.target_date"
+          "input.$"        = "$"
           "execution_id.$" = "$$.Execution.Id"
+        }
+        End = true
+      }
+    }
+  })
+}
+
+# Historical rebuild can run longer than the five-minute EXPRESS workflow
+# limit. It is deliberately separate from the scheduled Realtime/date batch:
+# the Standard workflow has no scheduler and is started only for a validated
+# Historical subset replacement.
+resource "aws_sfn_state_machine" "historical_silver_rebuild" {
+  name     = "${var.project_name}-${var.environment}-historical-silver-rebuild"
+  type     = "STANDARD"
+  role_arn = aws_iam_role.state_machine.arn
+
+  definition = jsonencode({
+    Comment = "Historical Silver subset rebuild: candidate -> validate -> per-Fact atomic publish -> GoldReady"
+    StartAt = "Prepare"
+    States = {
+      Prepare = {
+        Type       = "Task"
+        Resource   = var.silver_etl_lambda_arn
+        Parameters = { operation = "prepare", "request.$" = "$" }
+        Next       = "BuildCandidate"
+        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "RollbackPublishedFacts" }]
+      }
+      BuildCandidate = {
+        Type       = "Task"
+        Resource   = var.silver_etl_lambda_arn
+        Parameters = { operation = "build_candidate", "request.$" = "$.request" }
+        Next       = "ValidateCandidate"
+        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "RollbackPublishedFacts" }]
+      }
+      ValidateCandidate = {
+        Type       = "Task"
+        Resource   = var.silver_etl_lambda_arn
+        Parameters = { operation = "validate_candidate", "request.$" = "$.request" }
+        Next       = "CaptureSnapshotIds"
+        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "RollbackPublishedFacts" }]
+      }
+      CaptureSnapshotIds = {
+        Type       = "Task"
+        Resource   = var.silver_etl_lambda_arn
+        Parameters = { operation = "capture_snapshots", "request.$" = "$.request" }
+        Next       = "PublishFactOrder"
+        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "RollbackPublishedFacts" }]
+      }
+      PublishFactOrder = {
+        Type       = "Task"
+        Resource   = var.silver_etl_lambda_arn
+        Parameters = { operation = "publish_fact_order", "request.$" = "$.request" }
+        Next       = "PublishFactOrderItem"
+        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "RollbackPublishedFacts" }]
+      }
+      PublishFactOrderItem = {
+        Type       = "Task"
+        Resource   = var.silver_etl_lambda_arn
+        Parameters = { operation = "publish_fact_order_item", "request.$" = "$.request" }
+        Next       = "PublishFactInventoryMovement"
+        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "RollbackPublishedFacts" }]
+      }
+      PublishFactInventoryMovement = {
+        Type       = "Task"
+        Resource   = var.silver_etl_lambda_arn
+        Parameters = { operation = "publish_fact_inventory_movement", "request.$" = "$.request" }
+        Next       = "PublishFactPurchaseOrder"
+        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "RollbackPublishedFacts" }]
+      }
+      PublishFactPurchaseOrder = {
+        Type       = "Task"
+        Resource   = var.silver_etl_lambda_arn
+        Parameters = { operation = "publish_fact_purchase_order", "request.$" = "$.request" }
+        Next       = "PublishFactReceipt"
+        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "RollbackPublishedFacts" }]
+      }
+      PublishFactReceipt = {
+        Type       = "Task"
+        Resource   = var.silver_etl_lambda_arn
+        Parameters = { operation = "publish_fact_receipt", "request.$" = "$.request" }
+        Next       = "VerifyPublish"
+        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "RollbackPublishedFacts" }]
+      }
+      VerifyPublish = {
+        Type       = "Task"
+        Resource   = var.silver_etl_lambda_arn
+        Parameters = { operation = "verify_publish", "request.$" = "$.request" }
+        Next       = "GoldReady"
+        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "RollbackPublishedFacts" }]
+      }
+      GoldReady = { Type = "Succeed" }
+      RollbackPublishedFacts = {
+        Type       = "Task"
+        Resource   = var.silver_etl_lambda_arn
+        Parameters = { operation = "rollback_published", "request.$" = "$.request" }
+        Next       = "MarkFailed"
+      }
+      MarkFailed = {
+        Type     = "Task"
+        Resource = var.silver_etl_lambda_arn
+        Parameters = {
+          operation   = "mark_failed"
+          "request.$" = "$.request"
+          error       = "Historical Silver rebuild workflow failed; see manifest for the phase-level cause."
         }
         End = true
       }

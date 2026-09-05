@@ -141,13 +141,16 @@ Realtime Producer의 배포 runtime도 PostgreSQL에 직접 연결하지 않는�
 Backend가 제공하는 read-only Master Data reference를 startup 시 읽고, 주문 시에는
 menu availability API를 다시 조회한다.
 
-PostgreSQL bootstrap에는 완료된 Historical run의 Snapshot 경로가 반드시 필요하다.
-repository root에서 `HISTORICAL_SNAPSHOT_PATH`를 지정한다. 지정하지 않으면 Compose는
-시작 전에 실패한다.
+PostgreSQL bootstrap에는 완료된 Historical run의 Snapshot 경로가 필요하다. 다만 bootstrap은
+일반 서비스 기동과 분리되어 있으므로, 이미 초기화된 DB를 다시 사용하는 경우에는 지정하지
+않아도 된다. 새 volume을 초기화할 때만 repository root에서 다음 명령을 실행한다.
 
 ```bash
 HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
-docker compose up --build -d
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.bootstrap.yml \
+  run --build --rm bootstrap
 ```
 
 로컬 DB를 새 Snapshot으로 다시 초기화하려면:
@@ -158,8 +161,10 @@ docker compose down -v
 
 ## Local Run
 
+새 PostgreSQL volume은 먼저 Bootstrap 절차를 한 번 완료해야 한다. 이미 bootstrap된
+volume을 사용하는 일반 기동에는 `HISTORICAL_SNAPSHOT_PATH`가 필요하지 않다.
+
 ```bash
-HISTORICAL_SNAPSHOT_PATH=./generator/output/historical/<run_id>/snapshot.json \
 docker compose up --build -d
 curl http://localhost:8000/healthz
 ```
@@ -175,7 +180,9 @@ uv run python scripts/verify_postgres_e2e.py
 
 기본 Compose의 Outbox Worker는 안전한 로컬 검증을 위해 `file` publisher를
 사용한다. AWS Kinesis → Firehose → S3 Bronze 경로를 확인할 때만 선택적
-Compose override를 사용한다.
+Compose override를 사용한다. 기본 Compose를 다시 실행하면 Worker가 `file` publisher로
+재생성될 수 있으므로, Kinesis publisher를 유지해야 하는 전체 기동에는 항상 override를
+함께 사용한다.
 
 ```bash
 KINESIS_STREAM_NAME=tablepulse-restaurant-events \
@@ -185,6 +192,21 @@ docker compose \
   -f docker-compose.yml \
   -f docker-compose.kinesis.yml \
   up --build -d --force-recreate outbox-worker
+```
+
+Kinesis Worker를 유지한 상태에서 Realtime Producer만 시작하거나 재빌드하려면 Worker
+의존성을 기동하지 않는다.
+
+```bash
+docker compose --profile realtime-producer \
+  up --no-deps --build -d realtime-producer
+```
+
+현재 Worker publisher는 다음 명령으로 확인할 수 있다.
+
+```bash
+docker compose exec outbox-worker sh -lc \
+  'printf "EVENT_PUBLISHER=%s\\nKINESIS_STREAM_NAME=%s\\n" "$EVENT_PUBLISHER" "$KINESIS_STREAM_NAME"'
 ```
 
 `AWS_CONFIG_DIR`은 host의 AWS profile/config directory이며 credential 자체를

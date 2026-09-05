@@ -25,6 +25,9 @@ COPY backend/app ./backend/app
 COPY backend/scripts ./backend/scripts
 COPY backend/alembic.ini ./backend/alembic.ini
 COPY backend/alembic ./backend/alembic
+# Stable Master seed is packaged only for the one-off AWS bootstrap task.
+# Local Compose continues to mount an explicit seed directory instead.
+COPY generator/seeds/restaurant ./generator/seeds/restaurant
 
 EXPOSE 8000
 

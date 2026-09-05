@@ -64,6 +64,7 @@ resource "aws_iam_policy" "batch_lake_execution" {
               "silver/*",
               "gold/*",
               "ops/*",
+              "system/batch-artifacts/*",
               "system/athena-query-results/*"
             ]
           }
@@ -87,6 +88,7 @@ resource "aws_iam_policy" "batch_lake_execution" {
           "${local.lake_bucket_arn}/silver/*",
           "${local.lake_bucket_arn}/gold/*",
           "${local.lake_bucket_arn}/ops/*",
+          "${local.lake_bucket_arn}/system/batch-artifacts/*",
           "${local.lake_bucket_arn}/system/athena-query-results/*"
         ]
       },
@@ -139,6 +141,7 @@ module "compute" {
   lake_lambda_policy_arn = aws_iam_policy.batch_lake_execution.arn
   glue_database_name     = aws_glue_catalog_database.lake.name
   lake_bucket_name       = local.lake_bucket_name
+  silver_etl_image_tag   = var.silver_etl_image_tag
 }
 
 module "batch" {

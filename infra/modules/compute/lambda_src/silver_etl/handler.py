@@ -1,14 +1,19 @@
 """TRE-26 Silver ETL Lambda.
 
-target_date(YYYY-MM-DD)의 라이브 Bronze 이벤트
-(bronze/event_type=<type>/source=realtime/year=Y/month=M/day=D/hour=*/*)를
-이벤트 타입별로 훑어서 docs/data-processing/02-bronze-to-silver.md 매핑
-규칙대로 5개 Silver Iceberg Fact 테이블에 반영한다.
+두 Bronze input을 이벤트 타입별로 훑어서
+docs/data-processing/02-bronze-to-silver.md 매핑 규칙대로 5개 Silver
+Iceberg Fact 테이블에 반영한다.
 
-target_date는 optional이다. 수동 실행(StartExecution --input)은 명시적으로
-넘기고, EventBridge Scheduler가 자동 실행할 때는 안 넘기거나 null로
-넘긴다 - 이 경우 KST 기준 "오늘" 날짜를 기본값으로 쓴다
-(_default_target_date 참고).
+* ``realtime_date`` (기본): target_date(YYYY-MM-DD)의 Realtime Bronze
+  (bronze/event_type=<type>/source=realtime/year=Y/month=M/day=D/hour=*/*)
+* ``historical_run``: 완료된 Historical run 전체
+  (bronze/historical/run_id=<run_id>/event_type=<type>/*)
+
+target_date는 Realtime 모드에서만 optional이다. 수동 실행(StartExecution
+--input)은 명시적으로 넘기고, EventBridge Scheduler가 자동 실행할 때는
+안 넘기거나 null로 넘긴다 - 이 경우 KST 기준 "오늘" 날짜를 기본값으로
+쓴다(_default_target_date 참고). Historical 모드는 historical_run_id를
+반드시 받아야 하며, 해당 run의 _SUCCESS marker가 없으면 처리하지 않는다.
 
 팀 확정: 하루 2회(KST 15시/22시, infra/modules/batch의
 schedule_expression 참고) 같은 "오늘" 날짜를 다시 스캔하는 구조다.
@@ -68,13 +73,27 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timedelta, timezone
+import sqlite3
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 import boto3
 import pyarrow as pa
+from botocore.exceptions import ClientError
 from pyiceberg.catalog import load_catalog
-from pyiceberg.expressions import And, In
+from pyiceberg.expressions import And, EqualTo, In
+from rebuild_artifacts import (
+    CandidateWriter,
+    delete_candidate_files,
+    iter_candidate_rows,
+    read_manifest,
+    temp_validation_path,
+    unique_key,
+    utc_now_text,
+    write_manifest,
+)
+from subset_replacement import HISTORICAL_SOURCE, publish_subset
 
 LAKE_BUCKET = os.environ["LAKE_BUCKET_NAME"]
 GLUE_DATABASE_NAME = os.environ["GLUE_DATABASE_NAME"]
@@ -86,11 +105,68 @@ EVENT_TYPES = (
     "purchase_order_created",
 )
 
+# Full Historical run replay can contain thousands of Fact identities. A single
+# Iceberg ``IN (...)`` expression of that size is slower and less reliable than
+# one projected table scan. Daily Realtime batches remain on the selective
+# predicate path below.
+EXISTING_LOOKUP_FILTER_KEY_LIMIT = 1_000
+
+INPUT_MODE_REALTIME_DATE = "realtime_date"
+INPUT_MODE_HISTORICAL_RUN = "historical_run"
+INPUT_MODE_HISTORICAL_REBUILD = "historical_rebuild"
+
+REBUILD_PHASES = (
+    "prepare",
+    "build_candidate",
+    "validate_candidate",
+    "capture_snapshots",
+    "publish_fact_order",
+    "publish_fact_order_item",
+    "publish_fact_inventory_movement",
+    "publish_fact_purchase_order",
+    "publish_fact_receipt",
+    "verify_publish",
+    "rollback_published",
+    "mark_failed",
+)
+REBUILD_FACT_ORDER = (
+    "fact_order",
+    "fact_order_item",
+    "fact_inventory_movement",
+    "fact_purchase_order",
+    "fact_receipt",
+)
+REBUILD_MAX_COMMIT_RETRIES = 2
+
 # 한국은 DST가 없어서 고정 UTC+9 offset으로 충분하다(zoneinfo/tzdata
 # 의존성을 새로 추가하지 않기 위해 일부러 이렇게 함).
 KST = timezone(timedelta(hours=9))
 
 s3 = boto3.client("s3")
+
+
+@dataclass(frozen=True, slots=True)
+class BronzeInput:
+    """Silver ETL이 처리할 Bronze 범위.
+
+    input identity(target_date 또는 historical_run_id)는 processing_run_id와
+    분리한다. 전자는 재처리 범위, 후자는 해당 transform 실행의 lineage다.
+    """
+
+    input_mode: str
+    processing_run_id: str
+    target_date: str | None = None
+    historical_run_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalRebuildRequest:
+    """A one-off Historical subset replacement; not a logical data release."""
+
+    historical_run_id: str
+    replace_historical_run_id: str
+    processing_run_id: str
+    transform_version: str
 
 
 def _default_target_date() -> str:
@@ -248,20 +324,25 @@ def _lookup_existing_processed_at(
     if not keys:
         return {}
 
-    value_sets: list[set] = [set() for _ in join_cols]
-    for key in keys:
-        for i, value in enumerate(key):
-            value_sets[i].add(value)
-
-    filters = [In(col, value_sets[i]) for i, col in enumerate(join_cols)]
-    row_filter = filters[0]
-    for extra_filter in filters[1:]:
-        row_filter = And(row_filter, extra_filter)
-
     selected_fields = (*join_cols, "processed_at")
-    arrow_table = iceberg_table.scan(
-        row_filter=row_filter, selected_fields=selected_fields
-    ).to_arrow()
+    if len(keys) > EXISTING_LOOKUP_FILTER_KEY_LIMIT:
+        # Historical replay: avoid generating an oversized expression such as
+        # `event_id IN (<tens of thousands of values>)`. This scan projects
+        # only identity + processed_at and filters the replay set in Python.
+        arrow_table = iceberg_table.scan(selected_fields=selected_fields).to_arrow()
+    else:
+        value_sets: list[set] = [set() for _ in join_cols]
+        for key in keys:
+            for i, value in enumerate(key):
+                value_sets[i].add(value)
+
+        filters = [In(col, value_sets[i]) for i, col in enumerate(join_cols)]
+        row_filter = filters[0]
+        for extra_filter in filters[1:]:
+            row_filter = And(row_filter, extra_filter)
+        arrow_table = iceberg_table.scan(
+            row_filter=row_filter, selected_fields=selected_fields
+        ).to_arrow()
 
     columns = {col: arrow_table.column(col).to_pylist() for col in selected_fields}
     existing: dict[tuple, datetime] = {}
@@ -273,9 +354,10 @@ def _lookup_existing_processed_at(
 
 
 def handler(event, context):
-    target_date = event.get("target_date") or _default_target_date()  # "YYYY-MM-DD"
-    execution_id = event.get("execution_id") or context.aws_request_id
-    year, month, day = target_date.split("-")
+    if (event or {}).get("operation") in REBUILD_PHASES:
+        return _handle_rebuild(event or {}, context)
+
+    bronze_input = _resolve_bronze_input(event, context)
     processed_at = datetime.now(timezone.utc)
 
     rows_by_table: dict[str, list[dict]] = {name: [] for name in FACT_SCHEMAS}
@@ -283,12 +365,19 @@ def handler(event, context):
     skipped_counts: dict[str, int] = {}
 
     for event_type in EVENT_TYPES:
-        prefix = f"bronze/event_type={event_type}/source=realtime/year={year}/month={month}/day={day}/"
         count = 0
         skipped = 0
-        for key, record in _read_bronze_prefix(prefix):
+        for key, record in _read_bronze_prefixes(
+            _bronze_prefixes(bronze_input, event_type)
+        ):
             try:
-                _map_record(event_type, record, execution_id, processed_at, rows_by_table)
+                _map_record(
+                    event_type,
+                    record,
+                    bronze_input.processing_run_id,
+                    processed_at,
+                    rows_by_table,
+                )
             except _MALFORMED_RECORD_ERRORS as exc:
                 skipped += 1
                 print(
@@ -302,14 +391,17 @@ def handler(event, context):
         if skipped:
             skipped_counts[event_type] = skipped
 
+    mapped_counts = {table_name: len(rows) for table_name, rows in rows_by_table.items()}
+    deduped_counts: dict[str, int] = {}
     written = {}
     if any(rows_by_table.values()):
-        catalog = load_catalog("glue", **{"type": "glue"})
+        catalog = load_catalog("glue", type="glue")
         for table_name, rows in rows_by_table.items():
             if not rows:
                 continue
             join_cols = JOIN_COLS[table_name]
             rows = _dedupe_rows(rows, join_cols)
+            deduped_counts[table_name] = len(rows)
             iceberg_table = catalog.load_table(f"{GLUE_DATABASE_NAME}.{table_name}")
 
             keys = {tuple(row[col] for col in join_cols) for row in rows}
@@ -330,12 +422,526 @@ def handler(event, context):
             }
 
     return {
-        "target_date": target_date,
-        "execution_id": execution_id,
+        "input_mode": bronze_input.input_mode,
+        "target_date": bronze_input.target_date,
+        "historical_run_id": bronze_input.historical_run_id,
+        "processing_run_id": bronze_input.processing_run_id,
         "read_counts": read_counts,
         "skipped_counts": skipped_counts,
+        "mapped_counts": mapped_counts,
+        "deduped_counts": deduped_counts,
         "written": written,
     }
+
+
+def _handle_rebuild(event: dict, context) -> dict:
+    """Execute one resumable Historical-subset rebuild phase.
+
+    This handler deliberately keeps the normal ``historical_run`` upsert path
+    unchanged.  A rebuild request is different: its candidate is first
+    materialized and validated outside every Iceberg snapshot, and only then
+    the existing Historical subset is atomically replaced per Fact table.
+    """
+    operation = event["operation"]
+    request = _resolve_rebuild_request(event.get("request", event), context)
+
+    if operation == "prepare":
+        _require_historical_success(request.historical_run_id)
+        manifest = {
+            "processing_run_id": request.processing_run_id,
+            "historical_run_id": request.historical_run_id,
+            "replace_historical_run_id": request.replace_historical_run_id,
+            "transform_version": request.transform_version,
+            "status": "PREPARED",
+            "started_at": utc_now_text(),
+            "completed_at": None,
+            "candidate_fact_counts": {},
+            "candidate_files": {},
+            "validation_result": None,
+            "before_snapshot_ids": {},
+            "publish_before_snapshot_ids": {},
+            "after_snapshot_ids": {},
+            "published_facts": [],
+            "rollback_status": None,
+            "error": None,
+        }
+        try:
+            existing = read_manifest(LAKE_BUCKET, request.processing_run_id)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") not in {"404", "NoSuchKey"}:
+                raise
+            existing = None
+        if existing and existing.get("status") not in {"FAILED", "ROLLED_BACK"}:
+            raise ValueError(
+                "processing_run_id already has an active or successful rebuild manifest: "
+                f"{request.processing_run_id}"
+            )
+        write_manifest(LAKE_BUCKET, manifest)
+        return _rebuild_response(request, manifest)
+
+    manifest = read_manifest(LAKE_BUCKET, request.processing_run_id)
+    _assert_manifest_request(manifest, request)
+
+    if operation == "build_candidate":
+        _build_rebuild_candidate(request, manifest)
+    elif operation == "validate_candidate":
+        _validate_rebuild_candidate(request, manifest)
+    elif operation == "capture_snapshots":
+        _capture_rebuild_snapshots(manifest)
+    elif operation.startswith("publish_"):
+        _publish_rebuild_fact(request, manifest, operation.removeprefix("publish_"))
+    elif operation == "verify_publish":
+        _verify_rebuild_publish(request, manifest)
+    elif operation == "rollback_published":
+        _rollback_rebuild_publish(manifest)
+    elif operation == "mark_failed":
+        manifest["status"] = "FAILED"
+        manifest["completed_at"] = utc_now_text()
+        manifest["error"] = event.get("error") or manifest.get("error") or "workflow failed"
+        write_manifest(LAKE_BUCKET, manifest)
+    else:  # pragma: no cover - REBUILD_PHASES guards this in handler
+        raise ValueError(f"unsupported rebuild operation: {operation}")
+
+    return _rebuild_response(request, manifest)
+
+
+def _resolve_rebuild_request(payload: dict, context) -> HistoricalRebuildRequest:
+    if not isinstance(payload, dict):
+        raise TypeError("Historical rebuild request must be a JSON object")
+    if payload.get("input_mode") not in {None, INPUT_MODE_HISTORICAL_REBUILD}:
+        raise ValueError("Historical rebuild requires input_mode=historical_rebuild")
+
+    values = {
+        "historical_run_id": payload.get("historical_run_id"),
+        "replace_historical_run_id": payload.get("replace_historical_run_id"),
+        "processing_run_id": payload.get("processing_run_id")
+        or getattr(context, "aws_request_id", None),
+        "transform_version": payload.get("transform_version"),
+    }
+    for name, value in values.items():
+        if not isinstance(value, str) or not value or "/" in value or "\\" in value:
+            raise ValueError(f"{name} must be a non-empty path-safe string")
+    return HistoricalRebuildRequest(**values)
+
+
+def _assert_manifest_request(manifest: dict, request: HistoricalRebuildRequest) -> None:
+    for name in (
+        "historical_run_id",
+        "replace_historical_run_id",
+        "processing_run_id",
+        "transform_version",
+    ):
+        if manifest.get(name) != getattr(request, name):
+            raise ValueError(f"manifest {name} does not match rebuild request")
+
+
+def _rebuild_response(request: HistoricalRebuildRequest, manifest: dict) -> dict:
+    return {
+        "request": {
+            "input_mode": INPUT_MODE_HISTORICAL_REBUILD,
+            "historical_run_id": request.historical_run_id,
+            "replace_historical_run_id": request.replace_historical_run_id,
+            "processing_run_id": request.processing_run_id,
+            "transform_version": request.transform_version,
+        },
+        "rebuild": {
+            "processing_run_id": request.processing_run_id,
+            "status": manifest["status"],
+            "published_facts": manifest.get("published_facts", []),
+            "manifest_key": (
+                "system/batch-artifacts/silver-rebuild/"
+                f"{request.processing_run_id}/manifest.json"
+            ),
+        },
+    }
+
+
+def _build_rebuild_candidate(request: HistoricalRebuildRequest, manifest: dict) -> None:
+    """Map one Historical run into bounded Parquet candidate files.
+
+    The only in-memory mapping collection is the facts produced by *one*
+    Event.  Candidate rows are flushed by ``CandidateWriter`` in bounded row
+    groups and Event delivery dedup is backed by a temporary SQLite index.
+    """
+    if manifest["status"] not in {"PREPARED", "BUILDING"}:
+        raise ValueError(f"cannot build candidate from manifest status={manifest['status']}")
+    manifest["status"] = "BUILDING"
+    write_manifest(LAKE_BUCKET, manifest)
+
+    candidate_files: dict[str, list[str]] = {name: [] for name in REBUILD_FACT_ORDER}
+    read_counts = {event_type: 0 for event_type in EVENT_TYPES}
+    mapped_counts = {name: 0 for name in REBUILD_FACT_ORDER}
+    invalid_counts = {event_type: 0 for event_type in EVENT_TYPES}
+    writer = CandidateWriter(
+        bucket=LAKE_BUCKET,
+        processing_run_id=request.processing_run_id,
+        schemas=FACT_SCHEMAS,
+    )
+    database_path = temp_validation_path(f"candidate-events-{request.processing_run_id}")
+    database_path.unlink(missing_ok=True)
+
+    try:
+        with sqlite3.connect(database_path) as connection:
+            connection.execute("CREATE TABLE seen_event (event_id TEXT PRIMARY KEY)")
+            processed_at = datetime.now(timezone.utc)
+            bronze_input = BronzeInput(
+                input_mode=INPUT_MODE_HISTORICAL_RUN,
+                historical_run_id=request.historical_run_id,
+                processing_run_id=request.processing_run_id,
+            )
+            for event_type in EVENT_TYPES:
+                for key, record in _read_bronze_prefixes(_bronze_prefixes(bronze_input, event_type)):
+                    try:
+                        event_id = record["event_id"]
+                        connection.execute("INSERT INTO seen_event VALUES (?)", (event_id,))
+                    except sqlite3.IntegrityError:
+                        # At-least-once duplicate delivery is not a second
+                        # business event and must not reach any candidate Fact.
+                        continue
+                    except (_MALFORMED_RECORD_ERRORS, KeyError) as exc:
+                        invalid_counts[event_type] += 1
+                        print(f"[SKIP] invalid {event_type} key={key} error={exc!r}")
+                        continue
+
+                    event_rows = {name: [] for name in REBUILD_FACT_ORDER}
+                    try:
+                        _map_record(event_type, record, request.processing_run_id, processed_at, event_rows)
+                    except _MALFORMED_RECORD_ERRORS as exc:
+                        invalid_counts[event_type] += 1
+                        print(
+                            f"[SKIP] malformed {event_type} "
+                            f"event_id={record.get('event_id', '<unknown>')} key={key} error={exc!r}"
+                        )
+                        continue
+
+                    read_counts[event_type] += 1
+                    for fact_name, rows in event_rows.items():
+                        for row in rows:
+                            writer.append(fact_name, row)
+                            mapped_counts[fact_name] += 1
+            connection.commit()
+        candidate_files = writer.close()
+    except Exception:
+        delete_candidate_files(candidate_files or writer._files)
+        manifest["status"] = "FAILED"
+        manifest["error"] = "candidate build failed"
+        write_manifest(LAKE_BUCKET, manifest)
+        raise
+    finally:
+        database_path.unlink(missing_ok=True)
+
+    manifest["status"] = "BUILT"
+    manifest["candidate_files"] = candidate_files
+    manifest["candidate_fact_counts"] = mapped_counts
+    manifest["read_counts"] = read_counts
+    manifest["invalid_counts"] = invalid_counts
+    write_manifest(LAKE_BUCKET, manifest)
+
+
+def _validate_rebuild_candidate(request: HistoricalRebuildRequest, manifest: dict) -> None:
+    if manifest["status"] != "BUILT":
+        raise ValueError(f"cannot validate candidate from manifest status={manifest['status']}")
+
+    expected = {
+        "fact_order": manifest["read_counts"]["order_created"],
+        "fact_order_item": None,
+        "fact_inventory_movement": (
+            manifest["read_counts"]["inventory_consumed"]
+            + manifest["read_counts"]["inventory_received"]
+        ),
+        "fact_purchase_order": manifest["read_counts"]["purchase_order_created"],
+        "fact_receipt": manifest["read_counts"]["inventory_received"],
+    }
+    candidate_counts: dict[str, int] = {}
+    errors: list[str] = []
+    db_path = temp_validation_path(f"candidate-validation-{request.processing_run_id}")
+    db_path.unlink(missing_ok=True)
+
+    backend_counts: dict[str, int] = {}
+    try:
+        with sqlite3.connect(db_path) as connection:
+            for fact_name in REBUILD_FACT_ORDER:
+                connection.execute(f"CREATE TABLE candidate_{fact_name} (key TEXT PRIMARY KEY)")
+                count = 0
+                for row in iter_candidate_rows(manifest["candidate_files"].get(fact_name, [])):
+                    count += 1
+                    if row["source"] != HISTORICAL_SOURCE:
+                        errors.append(f"{fact_name}: source is not {HISTORICAL_SOURCE}")
+                    if row["run_id"] != request.historical_run_id:
+                        errors.append(f"{fact_name}: run_id does not match historical_run_id")
+                    if row["processing_run_id"] != request.processing_run_id:
+                        errors.append(f"{fact_name}: processing_run_id mismatch")
+                    if fact_name == "fact_inventory_movement" and row["inventory_sequence"] is None:
+                        errors.append("fact_inventory_movement: inventory_sequence is missing")
+                    if fact_name in {"fact_purchase_order", "fact_receipt"} and row[
+                        "purchase_order_sequence"
+                    ] is None:
+                        errors.append(f"{fact_name}: purchase_order_sequence is missing")
+                    try:
+                        connection.execute(
+                            f"INSERT INTO candidate_{fact_name} VALUES (?)",
+                            (unique_key(tuple(row[column] for column in JOIN_COLS[fact_name])),),
+                        )
+                    except sqlite3.IntegrityError:
+                        errors.append(f"{fact_name}: duplicate Fact business key")
+                candidate_counts[fact_name] = count
+
+            if expected["fact_order"] != candidate_counts["fact_order"]:
+                errors.append("order_created count != fact_order count")
+            if manifest["candidate_fact_counts"]["fact_order_item"] != candidate_counts[
+                "fact_order_item"
+            ]:
+                errors.append("order_created.items count != fact_order_item count")
+            for fact_name in ("fact_inventory_movement", "fact_purchase_order", "fact_receipt"):
+                if expected[fact_name] != candidate_counts[fact_name]:
+                    errors.append(f"Event-to-{fact_name} count mismatch")
+
+            backend_counts = _validate_backend_key_collisions(connection, manifest)
+            connection.commit()
+    except Exception as exc:
+        manifest["validation_result"] = {"passed": False, "errors": [str(exc)]}
+        manifest["status"] = "FAILED"
+        manifest["error"] = str(exc)
+        write_manifest(LAKE_BUCKET, manifest)
+        raise
+    finally:
+        db_path.unlink(missing_ok=True)
+
+    manifest["candidate_fact_counts"] = candidate_counts
+    manifest["backend_row_counts_before"] = backend_counts
+    manifest["validation_result"] = {"passed": not errors, "errors": errors}
+    if errors:
+        manifest["status"] = "FAILED"
+        manifest["error"] = "; ".join(errors[:10])
+        write_manifest(LAKE_BUCKET, manifest)
+        raise ValueError(f"Historical candidate validation failed: {manifest['error']}")
+    manifest["status"] = "VALIDATED"
+    write_manifest(LAKE_BUCKET, manifest)
+
+
+def _validate_backend_key_collisions(connection: sqlite3.Connection, manifest: dict) -> dict[str, int]:
+    """Reject a historical candidate claiming a currently-live Backend key."""
+    catalog = load_catalog("glue", type="glue")
+    backend_counts: dict[str, int] = {}
+    for fact_name in REBUILD_FACT_ORDER:
+        table = catalog.load_table(f"{GLUE_DATABASE_NAME}.{fact_name}")
+        selected = JOIN_COLS[fact_name]
+        backend = table.scan(
+            row_filter=EqualTo("source", "backend"), selected_fields=selected
+        ).to_arrow()
+        backend_counts[fact_name] = backend.num_rows
+        for row in backend.to_pylist():
+            key = unique_key(tuple(row[column] for column in selected))
+            found = connection.execute(
+                f"SELECT 1 FROM candidate_{fact_name} WHERE key=?", (key,)
+            ).fetchone()
+            if found:
+                raise ValueError(
+                    f"{fact_name}: candidate business key collides with a backend row ({key})"
+                )
+    return backend_counts
+
+
+def _capture_rebuild_snapshots(manifest: dict) -> None:
+    if manifest["status"] != "VALIDATED":
+        raise ValueError(f"cannot capture snapshots from manifest status={manifest['status']}")
+    catalog = load_catalog("glue", type="glue")
+    manifest["before_snapshot_ids"] = {
+        fact_name: _snapshot_id(catalog.load_table(f"{GLUE_DATABASE_NAME}.{fact_name}"))
+        for fact_name in REBUILD_FACT_ORDER
+    }
+    manifest["status"] = "PUBLISHING"
+    write_manifest(LAKE_BUCKET, manifest)
+
+
+def _publish_rebuild_fact(
+    request: HistoricalRebuildRequest, manifest: dict, fact_name: str
+) -> None:
+    if fact_name not in REBUILD_FACT_ORDER:
+        raise ValueError(f"unknown rebuild Fact: {fact_name}")
+    if manifest["status"] != "PUBLISHING":
+        raise ValueError(f"cannot publish from manifest status={manifest['status']}")
+    if fact_name in manifest["published_facts"]:
+        return
+    catalog = load_catalog("glue", type="glue")
+    result = publish_subset(
+        lambda: catalog.load_table(f"{GLUE_DATABASE_NAME}.{fact_name}"),
+        replace_historical_run_id=request.replace_historical_run_id,
+        candidate_file_paths=manifest["candidate_files"].get(fact_name, []),
+        snapshot_properties={
+            "tablepulse.processing_run_id": request.processing_run_id,
+            "tablepulse.historical_run_id": request.historical_run_id,
+            "tablepulse.replace_historical_run_id": request.replace_historical_run_id,
+            "tablepulse.transform_version": request.transform_version,
+        },
+        max_retries=REBUILD_MAX_COMMIT_RETRIES,
+    )
+    manifest["publish_before_snapshot_ids"][fact_name] = result.before_snapshot_id
+    manifest["after_snapshot_ids"][fact_name] = result.after_snapshot_id
+    manifest["published_facts"].append(fact_name)
+    write_manifest(LAKE_BUCKET, manifest)
+
+
+def _verify_rebuild_publish(request: HistoricalRebuildRequest, manifest: dict) -> None:
+    if manifest["status"] != "PUBLISHING" or manifest["published_facts"] != list(REBUILD_FACT_ORDER):
+        raise ValueError("all five Fact tables must publish before verification")
+    catalog = load_catalog("glue", type="glue")
+    errors: list[str] = []
+    verified_counts: dict[str, int] = {}
+    for fact_name in REBUILD_FACT_ORDER:
+        table = catalog.load_table(f"{GLUE_DATABASE_NAME}.{fact_name}")
+        current = table.scan(
+            row_filter=And(
+                EqualTo("source", HISTORICAL_SOURCE),
+                EqualTo("run_id", request.historical_run_id),
+            )
+        ).to_arrow()
+        verified_counts[fact_name] = current.num_rows
+        if current.num_rows != manifest["candidate_fact_counts"][fact_name]:
+            errors.append(f"{fact_name}: published historical count does not equal candidate count")
+        old = table.scan(
+            row_filter=And(
+                EqualTo("source", HISTORICAL_SOURCE),
+                EqualTo("run_id", request.replace_historical_run_id),
+            )
+        ).to_arrow().num_rows
+        if request.replace_historical_run_id != request.historical_run_id and old:
+            errors.append(f"{fact_name}: replaced Historical run remains visible")
+        backend_count = table.scan(row_filter=EqualTo("source", "backend")).to_arrow().num_rows
+        if backend_count < manifest["backend_row_counts_before"].get(fact_name, 0):
+            errors.append(f"{fact_name}: a backend row was lost during Historical publish")
+    manifest["verified_fact_counts"] = verified_counts
+    if errors:
+        manifest["error"] = "; ".join(errors)
+        write_manifest(LAKE_BUCKET, manifest)
+        raise ValueError(f"Historical publish verification failed: {manifest['error']}")
+    manifest["status"] = "GOLD_READY"
+    manifest["completed_at"] = utc_now_text()
+    write_manifest(LAKE_BUCKET, manifest)
+
+
+def _rollback_rebuild_publish(manifest: dict) -> None:
+    """Best-effort reverse-order rollback to each table's immediate snapshot.
+
+    A snapshot rollback is safe only while the rebuild commit is still the
+    table's current snapshot.  If a Backend writer committed afterwards,
+    rolling back would erase that writer's row.  In that case this function
+    deliberately refuses the rollback and leaves the table gated as FAILED;
+    it never trades a partial Historical rebuild for lost live data.
+    """
+    catalog = load_catalog("glue", type="glue")
+    failures: list[str] = []
+    for fact_name in reversed(manifest.get("published_facts", [])):
+        snapshot_id = manifest.get("publish_before_snapshot_ids", {}).get(fact_name)
+        if snapshot_id is None:
+            continue
+        try:
+            table = catalog.load_table(f"{GLUE_DATABASE_NAME}.{fact_name}")
+            after_snapshot_id = manifest.get("after_snapshot_ids", {}).get(fact_name)
+            if _snapshot_id(table) != after_snapshot_id:
+                raise RuntimeError(
+                    "refusing snapshot rollback because a later commit exists; "
+                    "manual subset compensation is required to preserve it"
+                )
+            table.manage_snapshots().rollback_to_snapshot(snapshot_id).commit()
+        except Exception as exc:  # noqa: BLE001 - preserve all rollback outcomes in manifest
+            failures.append(f"{fact_name}: {exc!r}")
+    manifest["rollback_status"] = "FAILED" if failures else "COMPLETED"
+    if failures:
+        manifest["error"] = "; ".join(failures)
+    manifest["status"] = "ROLLED_BACK" if not failures else "FAILED"
+    manifest["completed_at"] = utc_now_text()
+    write_manifest(LAKE_BUCKET, manifest)
+
+
+def _snapshot_id(table) -> int | None:
+    snapshot = table.current_snapshot()
+    return snapshot.snapshot_id if snapshot else None
+
+
+def _resolve_bronze_input(event: dict | None, context) -> BronzeInput:
+    """Validate direct Lambda and Step Functions input without changing the
+    existing Scheduler's ``target_date`` contract.
+
+    Step Functions wraps user input as ``{"input": ..., "execution_id": ...}``
+    so that either input mode can pass through unchanged. Direct Lambda
+    invocation can continue to pass the payload at the top level.
+    """
+    envelope = event or {}
+    payload = envelope.get("input", envelope)
+    if not isinstance(payload, dict):
+        raise TypeError("Silver ETL input must be a JSON object")
+
+    input_mode = payload.get("input_mode") or INPUT_MODE_REALTIME_DATE
+    processing_run_id = (
+        payload.get("processing_run_id")
+        or envelope.get("execution_id")
+        or getattr(context, "aws_request_id", None)
+    )
+    if not isinstance(processing_run_id, str) or not processing_run_id:
+        raise ValueError("processing_run_id or execution_id is required")
+
+    if input_mode == INPUT_MODE_REALTIME_DATE:
+        if payload.get("historical_run_id"):
+            raise ValueError("historical_run_id is valid only for historical_run mode")
+        target_date = payload.get("target_date") or _default_target_date()
+        try:
+            date.fromisoformat(target_date)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("target_date must use YYYY-MM-DD") from exc
+        return BronzeInput(
+            input_mode=input_mode,
+            target_date=target_date,
+            processing_run_id=processing_run_id,
+        )
+
+    if input_mode == INPUT_MODE_HISTORICAL_RUN:
+        historical_run_id = payload.get("historical_run_id")
+        if not isinstance(historical_run_id, str) or not historical_run_id:
+            raise ValueError("historical_run_id is required for historical_run mode")
+        if "/" in historical_run_id or "\\" in historical_run_id:
+            raise ValueError("historical_run_id must not contain a path separator")
+        if payload.get("target_date"):
+            raise ValueError("target_date is not used for historical_run mode")
+        _require_historical_success(historical_run_id)
+        return BronzeInput(
+            input_mode=input_mode,
+            historical_run_id=historical_run_id,
+            processing_run_id=processing_run_id,
+        )
+
+    raise ValueError(f"unsupported input_mode: {input_mode}")
+
+
+def _require_historical_success(historical_run_id: str) -> None:
+    """A Historical upload becomes an analytical replay source only after its
+    uploader writes the final completion marker."""
+    key = f"bronze/historical/run_id={historical_run_id}/_SUCCESS"
+    try:
+        s3.head_object(Bucket=LAKE_BUCKET, Key=key)
+    except Exception as exc:  # boto3 ClientError is intentionally not hidden.
+        raise ValueError(
+            f"Historical run is not publish-complete: s3://{LAKE_BUCKET}/{key}"
+        ) from exc
+
+
+def _bronze_prefixes(bronze_input: BronzeInput, event_type: str) -> tuple[str, ...]:
+    if bronze_input.input_mode == INPUT_MODE_HISTORICAL_RUN:
+        return (
+            (
+                "bronze/historical/"
+                f"run_id={bronze_input.historical_run_id}/event_type={event_type}/"
+            ),
+        )
+
+    assert bronze_input.target_date is not None
+    year, month, day = bronze_input.target_date.split("-")
+    return (
+        (
+            f"bronze/event_type={event_type}/source=realtime/"
+            f"year={year}/month={month}/day={day}/"
+        ),
+    )
 
 
 def _dedupe_rows(rows: list[dict], join_cols: list[str]) -> list[dict]:
@@ -360,15 +966,22 @@ def _read_bronze_prefix(prefix: str):
     for page in paginator.paginate(Bucket=LAKE_BUCKET, Prefix=prefix):
         for obj in page.get("Contents", []):
             key = obj["Key"]
-            body = s3.get_object(Bucket=LAKE_BUCKET, Key=key)["Body"].read()
-            for line_no, raw_line in enumerate(body.decode("utf-8").splitlines(), start=1):
-                line = raw_line.strip()
+            body = s3.get_object(Bucket=LAKE_BUCKET, Key=key)["Body"]
+            # StreamingBody.iter_lines avoids materializing a whole Historical
+            # JSONL object merely to create bounded candidate Parquet files.
+            for line_no, raw_line in enumerate(body.iter_lines(), start=1):
+                line = raw_line.decode("utf-8").strip()
                 if not line:
                     continue
                 try:
                     yield key, json.loads(line)
                 except json.JSONDecodeError as exc:
                     print(f"[SKIP] malformed JSON line key={key} line={line_no} error={exc!r}")
+
+
+def _read_bronze_prefixes(prefixes: tuple[str, ...]):
+    for prefix in prefixes:
+        yield from _read_bronze_prefix(prefix)
 
 
 def _map_record(

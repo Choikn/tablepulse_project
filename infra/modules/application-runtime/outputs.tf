@@ -38,6 +38,11 @@ output "outbox_worker_service_name" {
   value = aws_ecs_service.outbox_worker.name
 }
 
+output "bootstrap_task_definition_arn" {
+  description = "One-off Fargate task definition for Alembic, Master Data and Historical Snapshot bootstrap"
+  value       = aws_ecs_task_definition.bootstrap.arn
+}
+
 output "backend_task_security_group_id" {
   value = aws_security_group.backend_task.id
 }
@@ -48,4 +53,24 @@ output "outbox_worker_task_security_group_id" {
 
 output "realtime_producer_task_security_group_id" {
   value = aws_security_group.realtime_producer_task.id
+}
+
+output "bootstrap_task_security_group_id" {
+  value = aws_security_group.bootstrap_task.id
+}
+
+output "task_execution_role_arn" {
+  value = aws_iam_role.task_execution.arn
+}
+
+output "backend_api_task_role_arn" {
+  value = aws_iam_role.backend_api.arn
+}
+
+output "outbox_worker_task_role_arn" {
+  value = aws_iam_role.outbox_worker.arn
+}
+
+output "bootstrap_task_role_arn" {
+  value = aws_iam_role.bootstrap.arn
 }
