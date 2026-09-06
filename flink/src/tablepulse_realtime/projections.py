@@ -6,6 +6,7 @@ PK/SK prefix로 구분한다 (``docs/data-platform-storage-layout.md`` §9,
 ``docs/data-processing/04-realtime-processing.md`` §2/§13/§14):
 
     inventory_realtime_state   PK = STORE#<store_id>   SK = INGREDIENT#<ingredient_id>
+    purchase_order_realtime_state PK = STORE#<store_id> SK = PO#<purchase_order_id>
     store_realtime_sales       PK = STORE#<store_id>   SK = SALES
     store_menu_realtime_sales  PK = STORE#<store_id>   SK = MENU#<menu_id>
     reconciliation_window      PK = RECON#STORE#<store_id>#INGREDIENT#<id>
@@ -111,6 +112,39 @@ def inventory_state_write(record: InventoryStateRecord) -> ProjectionWrite:
         guard=FreshnessGuard(
             "provisional_updated_at", _iso(record.provisional_updated_at)
         ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PurchaseOrderStateRecord:
+    store_id: str
+    purchase_order_id: str
+    supplier_id: str
+    ingredient_id: str
+    ordered_quantity: Decimal
+    unit: str
+    expected_at: datetime
+    purchase_order_sequence: int
+    provisional_updated_at: datetime
+
+
+def purchase_order_state_write(record: PurchaseOrderStateRecord) -> ProjectionWrite:
+    return ProjectionWrite(
+        pk=f"STORE#{record.store_id}",
+        sk=f"PO#{record.purchase_order_id}",
+        attributes={
+            "dataset": "purchase_order_realtime_state",
+            "store_id": record.store_id,
+            "purchase_order_id": record.purchase_order_id,
+            "supplier_id": record.supplier_id,
+            "ingredient_id": record.ingredient_id,
+            "ordered_quantity": record.ordered_quantity,
+            "unit": record.unit,
+            "expected_at": record.expected_at,
+            "purchase_order_sequence": record.purchase_order_sequence,
+            "provisional_updated_at": record.provisional_updated_at,
+        },
+        guard=FreshnessGuard("purchase_order_sequence", record.purchase_order_sequence),
     )
 
 

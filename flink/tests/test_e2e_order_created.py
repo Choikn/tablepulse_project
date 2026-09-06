@@ -105,6 +105,20 @@ def test_duplicate_order_is_not_counted_twice() -> None:
     assert store_row["today_order_count"] == 1  # 변화 없음
 
 
+def test_purchase_order_reaches_serving_projection_once() -> None:
+    pipe, sink = _new_pipeline()
+    [purchase_order] = read_jsonl("purchase_order_created.valid.jsonl")
+    first = pipe.process_event(_bytes(purchase_order))
+    second = pipe.process_event(_bytes(purchase_order))
+
+    assert len(first) == 1
+    assert second == []
+    row = sink.item("STORE#STORE-001", "PO#po-001")
+    assert row["dataset"] == "purchase_order_realtime_state"
+    assert row["purchase_order_sequence"] == 1
+    assert row["ordered_quantity"] == Decimal("5000.00")
+
+
 def test_invalid_event_does_not_touch_serving_tables() -> None:
     pipe, sink = _new_pipeline()
     bad = next(

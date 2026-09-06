@@ -9,10 +9,12 @@ import pytest
 
 from tablepulse_realtime.projections import (
     InventoryStateRecord,
+    PurchaseOrderStateRecord,
     ReconciliationWindowRecord,
     StoreMenuSalesRecord,
     StoreSalesRecord,
     inventory_state_write,
+    purchase_order_state_write,
     reconciliation_window_write,
     store_menu_sales_write,
     store_sales_write,
@@ -51,6 +53,25 @@ def test_inventory_key_embeds_settlement_fields() -> None:
     assert item["settled_sequence"] == 40
     assert item["settled_quantity"] == Decimal("5000.00")
     assert item["settlement_version"] == 7
+
+
+def test_purchase_order_projection_key_and_sequence() -> None:
+    write = purchase_order_state_write(
+        PurchaseOrderStateRecord(
+            store_id="STORE-001",
+            purchase_order_id="po-001",
+            supplier_id="SUP-001",
+            ingredient_id="ING-001",
+            ordered_quantity=Decimal("5000.00"),
+            unit="g",
+            expected_at=datetime(2026, 9, 4, 8, tzinfo=AS_OF.tzinfo),
+            purchase_order_sequence=1,
+            provisional_updated_at=AS_OF,
+        )
+    )
+    assert write.pk == "STORE#STORE-001"
+    assert write.sk == "PO#po-001"
+    assert write.to_item()["dataset"] == "purchase_order_realtime_state"
 
 
 def test_reconciliation_window_key() -> None:

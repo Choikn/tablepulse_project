@@ -35,9 +35,11 @@ from tablepulse_realtime.inventory import InventoryProjector, MovementKind
 from tablepulse_realtime.projections import (
     ProjectionWrite,
     inventory_state_write,
+    purchase_order_state_write,
     store_menu_sales_write,
     store_sales_write,
 )
+from tablepulse_realtime.purchase_orders import PurchaseOrderProjector
 from tablepulse_realtime.reconciliation import (
     WINDOW_MS,
     ReconciliationAccumulator,
@@ -168,7 +170,8 @@ class InventoryCoProcess(KeyedCoProcessFunction):
         if result is not None:
             yield inventory_state_write(result)
 
-    def process_element2(self, raw, ctx):  # noqa: ANN001 - 정산
+
+    def process_element2(self, raw, ctx):
         message = parse_settlement_record(raw)
         if isinstance(message, WireReject):
             return
@@ -180,11 +183,37 @@ class InventoryCoProcess(KeyedCoProcessFunction):
             as_of=_now(),
         )
         self._state.update(projector)
-        if result is None:
-            return
-        # settlement 값은 inventory_realtime_state 아이템에 embed되어 함께 나감
-        yield inventory_state_write(result)
+        if result is not None:
+            yield inventory_state_write(result)
 
+
+class PurchaseOrderProcess(KeyedProcessFunction):
+    def __init__(self, config: Config) -> None:
+        self._config = config
+
+    def open(self, ctx: RuntimeContext) -> None:
+        self._state = ctx.get_state(
+            ValueStateDescriptor("purchase_order_projector", Types.PICKLED_BYTE_ARRAY())
+        )
+
+    def process_element(self, record, ctx):  # noqa: ANN001
+        event: WireEvent = record["event"]
+        data = event.data
+        projector = self._state.value() or PurchaseOrderProjector()
+        result = projector.apply_event(
+            store_id=str(data["store_id"]),
+            purchase_order_id=str(data["purchase_order_id"]),
+            supplier_id=str(data["supplier_id"]),
+            ingredient_id=str(data["ingredient_id"]),
+            ordered_quantity=data["ordered_quantity"],
+            unit=str(data["unit"]),
+            expected_at=data["expected_at"],
+            sequence=int(data["purchase_order_sequence"]),
+            as_of=_now(),
+        )
+        self._state.update(projector)
+        if result is not None:
+            yield purchase_order_state_write(result)
 
 # --- 매출(sales) --------------------------------------------------------
 
@@ -431,6 +460,9 @@ def build_job(env: StreamExecutionEnvironment, config: Config) -> None:
     orders = deduped.filter(
         lambda r: r["tag"] == "order_created" and not r["duplicate"]
     )
+    purchase_orders = deduped.filter(
+        lambda r: r["tag"] == "purchase_order_created" and not r["duplicate"]
+    )
     inventory_relevant = deduped.filter(
         lambda r: r["tag"] in movement_types or r["tag"] == "reject"
     )
@@ -451,12 +483,21 @@ def build_job(env: StreamExecutionEnvironment, config: Config) -> None:
         .process(MenuSalesProcess(config), output_type=pickled)
     )
 
+    purchase_order_writes = purchase_orders.key_by(
+        lambda r: str(r["event"].data["purchase_order_id"])
+    ).process(PurchaseOrderProcess(config), output_type=pickled)
+
     recon_writes = inventory_relevant.key_by(_recon_key_fields).process(
         ReconProcess(config), output_type=pickled
     )
 
     (
-        inventory_writes.union(store_sales_writes, menu_sales_writes, recon_writes)
+        inventory_writes.union(
+            store_sales_writes,
+            menu_sales_writes,
+            purchase_order_writes,
+            recon_writes,
+        )
         .process(DynamoDbSink(config))
         .name("dynamodb-projection-sink")
     )

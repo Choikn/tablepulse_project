@@ -23,7 +23,9 @@ from tablepulse_realtime.inventory import InventoryProjector, MovementKind
 from tablepulse_realtime.projections import (
     ProjectionWrite,
     inventory_state_write,
+    purchase_order_state_write,
 )
+from tablepulse_realtime.purchase_orders import PurchaseOrderProjector
 from tablepulse_realtime.reconciliation import (
     ReconciliationAccumulator,
     RecordOutcome,
@@ -65,6 +67,7 @@ class RealtimePipeline:
         default_factory=dict
     )
     _inventory: dict[tuple[str, str], InventoryProjector] = field(default_factory=dict)
+    _purchase_orders: dict[str, PurchaseOrderProjector] = field(default_factory=dict)
     _recon: dict[tuple[str, str], ReconciliationAccumulator] = field(
         default_factory=dict
     )
@@ -88,7 +91,9 @@ class RealtimePipeline:
             writes = self._handle_order(parsed, as_of)
         elif parsed.event_type in _MOVEMENT_KIND:
             writes = self._handle_movement(parsed, as_of)
-        else:  # purchase_order_created -- 이 범위에선 projection 없음
+        elif parsed.event_type == "purchase_order_created":
+            writes = self._handle_purchase_order(parsed, as_of)
+        else:
             writes = []
 
         self._emit(writes)
@@ -149,6 +154,27 @@ class RealtimePipeline:
         if record is None:
             return []
         return [inventory_state_write(record)]
+
+    def _handle_purchase_order(
+        self, event: WireEvent, as_of: datetime
+    ) -> list[ProjectionWrite]:
+        data = event.data
+        purchase_order_id = str(data["purchase_order_id"])
+        projector = self._purchase_orders.setdefault(
+            purchase_order_id, PurchaseOrderProjector()
+        )
+        record = projector.apply_event(
+            store_id=str(data["store_id"]),
+            purchase_order_id=purchase_order_id,
+            supplier_id=str(data["supplier_id"]),
+            ingredient_id=str(data["ingredient_id"]),
+            ordered_quantity=data["ordered_quantity"],
+            unit=str(data["unit"]),
+            expected_at=data["expected_at"],
+            sequence=int(data["purchase_order_sequence"]),
+            as_of=as_of,
+        )
+        return [] if record is None else [purchase_order_state_write(record)]
 
     # -- settlement 스트림 -------------------------------------------
 
