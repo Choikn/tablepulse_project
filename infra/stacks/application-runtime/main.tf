@@ -38,6 +38,13 @@ data "terraform_remote_state" "batch" {
   }
 }
 
+# The realtime stack predates an exported ARN for the Managed Flink service
+# role. Read that existing role by its conventionally stable name so the CD
+# role can be scoped without creating a second resource or state dependency.
+data "aws_iam_role" "realtime_flink" {
+  name = "${var.project_name}-realtime-flink"
+}
+
 locals {
   application_tags = {
     Project     = "TABLEPULSE"

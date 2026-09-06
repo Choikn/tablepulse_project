@@ -8,6 +8,11 @@ on:
       - "backend/**"
       - "generator/**"
       - "contracts/**"
+      - "flink/**"
+      - "infra/stacks/realtime/**"
+      - "infra/modules/realtime/**"
+      - "infra/modules/storage/**"
+      - "infra/modules/streaming/**"
       - ".github/workflows/cd.yml"
   workflow_dispatch:
 
@@ -26,8 +31,38 @@ env:
   AWS_REGION: ${{ vars.AWS_REGION || 'ca-central-1' }}
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      generator: ${{ steps.filter.outputs.generator }}
+      flink: ${{ steps.filter.outputs.flink }}
+      realtime: ${{ steps.filter.outputs.realtime }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
+        id: filter
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+              - 'contracts/**'
+            generator:
+              - 'generator/**'
+            flink:
+              - 'flink/**'
+              - 'contracts/**'
+            realtime:
+              - 'infra/stacks/realtime/**'
+              - 'infra/modules/realtime/**'
+              - 'infra/modules/storage/**'
+              - 'infra/modules/streaming/**'
+
   build-and-push:
     name: Build, record, and deploy immutable images
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.generator == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -144,4 +179,161 @@ jobs:
             echo "- Generator / Realtime Producer: \`${{ steps.generator.outputs.image }}\`"
             echo
             echo "Both repositories use immutable Git commit tags. The workflow records the deployed tags in Terraform and rolls out the affected ECS task definitions/services."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-flink:
+    name: Build and deploy Managed Flink bundle
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.flink == 'true' || needs.changes.outputs.realtime == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+        with:
+          version: "latest"
+
+      - name: Install bundle prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes zip
+
+      - name: Install Flink dependencies
+        working-directory: flink
+        run: uv sync --dev
+
+      - name: Flink lint
+        working-directory: flink
+        run: uv run ruff check .
+
+      - name: Flink tests
+        working-directory: flink
+        run: uv run pytest -v
+
+      - name: Build immutable Flink bundle
+        working-directory: flink
+        run: bash scripts/build_bundle.sh
+
+      - name: Configure deployment credentials through GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06
+        with:
+          role-to-assume: ${{ vars.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+        with:
+          terraform_version: "1.11.0"
+          terraform_wrapper: false
+
+      - name: Initialise realtime Terraform
+        working-directory: infra/stacks/realtime
+        run: terraform init -input=false -lockfile=readonly
+
+      - name: Upload immutable Flink artifact
+        id: artifact
+        working-directory: flink
+        shell: bash
+        run: |
+          key="system/flink/artifacts/app-${GITHUB_SHA}.zip"
+          bucket="$(cd ../infra/stacks/realtime && terraform output -raw lake_bucket_name)"
+          app_name="$(cd ../infra/stacks/realtime && terraform output -raw flink_application_name)"
+          checksum="$(sha256sum build/app.zip | awk '{print $1}')"
+
+          if metadata="$(aws s3api head-object --bucket "$bucket" --key "$key" --query 'Metadata.sha256' --output text 2>/dev/null)"; then
+            if [ "$metadata" != "$checksum" ]; then
+              echo "Immutable Flink artifact already exists with a different checksum: s3://$bucket/$key" >&2
+              exit 1
+            fi
+            echo "Artifact already exists with matching checksum; upload skipped."
+          else
+            aws s3 cp build/app.zip "s3://$bucket/$key" --metadata "sha256=$checksum"
+          fi
+
+          echo "bucket=$bucket" >> "$GITHUB_OUTPUT"
+          echo "app_name=$app_name" >> "$GITHUB_OUTPUT"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+
+      - name: Terraform plan
+        working-directory: infra/stacks/realtime
+        env:
+          FLINK_ARTIFACT_KEY: ${{ steps.artifact.outputs.key }}
+          REALTIME_CHANGED: ${{ needs.changes.outputs.realtime }}
+        run: |
+          terraform plan -input=false -no-color \
+            -var="flink_app_bundle_s3_key=${FLINK_ARTIFACT_KEY}" \
+            -out=full.tfplan
+          terraform show -no-color full.tfplan
+
+          destroy_count="$(terraform show -json full.tfplan | jq '[.resource_changes[]?.change.actions[]? | select(. == "delete")] | length')"
+          if [ "$destroy_count" -ne 0 ]; then
+            echo "Refusing Flink deployment plan containing $destroy_count delete action(s)." >&2
+            exit 1
+          fi
+
+          unexpected="$(terraform show -json full.tfplan | jq -r '
+            [.resource_changes[]?
+             | select(.change.actions != ["no-op"])
+             | select(.address != "module.realtime.aws_kinesisanalyticsv2_application.realtime")
+             | select(.address != "module.streaming.aws_kinesis_firehose_delivery_stream.bronze")
+             | .address] | .[]')"
+          if [ -n "$unexpected" ]; then
+            echo "Refusing Flink deployment because the plan contains unrelated resource changes:" >&2
+            echo "$unexpected" >&2
+            exit 1
+          fi
+
+          firehose_changes="$(terraform show -json full.tfplan | jq '[.resource_changes[]?
+            | select(.address == "module.streaming.aws_kinesis_firehose_delivery_stream.bronze")
+            | select(.change.actions != ["no-op"])] | length')"
+          if [ "$firehose_changes" -ne 0 ]; then
+            if [ "$REALTIME_CHANGED" = "true" ]; then
+              echo "Realtime Terraform changed together with the known Firehose normalization; refusing to mix it into Flink CD." >&2
+              exit 1
+            fi
+            echo "Known Firehose AppendDelimiter normalization detected; isolating the Flink application target."
+            terraform plan -input=false -no-color \
+              -target=module.realtime.aws_kinesisanalyticsv2_application.realtime \
+              -var="flink_app_bundle_s3_key=${FLINK_ARTIFACT_KEY}" \
+              -out=tfplan
+          else
+            mv full.tfplan tfplan
+          fi
+
+      - name: Terraform apply
+        working-directory: infra/stacks/realtime
+        run: terraform apply -input=false -auto-approve tfplan
+
+      - name: Verify Managed Flink deployment
+        env:
+          FLINK_APP_NAME: ${{ steps.artifact.outputs.app_name }}
+          FLINK_ARTIFACT_KEY: ${{ steps.artifact.outputs.key }}
+        shell: bash
+        run: |
+          for attempt in {1..30}; do
+            status="$(aws kinesisanalyticsv2 describe-application --application-name "$FLINK_APP_NAME" --region "$AWS_REGION" --query 'ApplicationDetail.ApplicationStatus' --output text)"
+            echo "Managed Flink status: $status"
+            case "$status" in
+              RUNNING) break ;;
+              FAILED|DELETING) exit 1 ;;
+            esac
+            sleep 10
+          done
+
+          actual_key="$(aws kinesisanalyticsv2 describe-application --application-name "$FLINK_APP_NAME" --region "$AWS_REGION" --query 'ApplicationDetail.ApplicationConfigurationDescription.ApplicationCodeConfigurationDescription.CodeContentDescription.S3ApplicationCodeLocationDescription.FileKey' --output text)"
+          test "$actual_key" = "$FLINK_ARTIFACT_KEY"
+
+      - name: Publish Flink deployment summary
+        env:
+          FLINK_ARTIFACT_KEY: ${{ steps.artifact.outputs.key }}
+          FLINK_ARTIFACT_CHECKSUM: ${{ steps.artifact.outputs.checksum }}
+        run: |
+          {
+            echo "## Managed Flink deployment"
+            echo
+            echo "- Application: `tablepulse-realtime`"
+            echo "- Artifact: `${FLINK_ARTIFACT_KEY}`"
+            echo "- SHA-256: `${FLINK_ARTIFACT_CHECKSUM}`"
+            echo "- Terraform-managed deployment verified as RUNNING."
           } >> "$GITHUB_STEP_SUMMARY"

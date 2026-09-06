@@ -145,6 +145,110 @@ data "aws_iam_policy_document" "github_actions_runtime_deploy" {
       "${data.terraform_remote_state.bootstrap.outputs.state_bucket_arn}/${var.project_name}/${var.environment}/application-runtime/terraform.tfstate.tflock",
     ]
   }
+
+  # Flink CD uses this same OIDC role to publish the immutable bundle and
+  # apply the realtime stack.  Keep the artifact and Terraform state scopes
+  # limited to the existing realtime resources.
+  statement {
+    sid       = "PublishFlinkArtifact"
+    effect    = "Allow"
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${data.terraform_remote_state.realtime.outputs.lake_bucket_arn}/system/flink/artifacts/*"]
+  }
+
+  statement {
+    sid    = "ReadWriteRealtimeTerraformState"
+    effect = "Allow"
+    actions = [
+      "s3:ListBucket",
+    ]
+    resources = [data.terraform_remote_state.bootstrap.outputs.state_bucket_arn]
+  }
+
+  statement {
+    sid     = "ReadRealtimeTerraformStateObjects"
+    effect  = "Allow"
+    actions = ["s3:GetObject"]
+    resources = [
+      "${data.terraform_remote_state.bootstrap.outputs.state_bucket_arn}/${var.project_name}/${var.environment}/realtime/terraform.tfstate",
+      "${data.terraform_remote_state.bootstrap.outputs.state_bucket_arn}/${var.project_name}/${var.environment}/realtime/terraform.tfstate.tflock",
+    ]
+  }
+
+  statement {
+    sid    = "WriteRealtimeTerraformState"
+    effect = "Allow"
+    actions = [
+      "s3:PutObject",
+      "s3:DeleteObject",
+    ]
+    resources = [
+      "${data.terraform_remote_state.bootstrap.outputs.state_bucket_arn}/${var.project_name}/${var.environment}/realtime/terraform.tfstate",
+      "${data.terraform_remote_state.bootstrap.outputs.state_bucket_arn}/${var.project_name}/${var.environment}/realtime/terraform.tfstate.tflock",
+    ]
+  }
+
+  statement {
+    sid    = "DeployManagedFlink"
+    effect = "Allow"
+    actions = [
+      "kinesisanalytics:DescribeApplication",
+      "kinesisanalytics:UpdateApplication",
+      "kinesisanalytics:StartApplication",
+    ]
+    resources = [
+      "arn:aws:kinesisanalytics:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:application/${var.project_name}-realtime",
+    ]
+  }
+
+  statement {
+    sid       = "PassFlinkServiceRole"
+    effect    = "Allow"
+    actions   = ["iam:PassRole"]
+    resources = [data.aws_iam_role.realtime_flink.arn]
+  }
+
+  statement {
+    sid       = "ReadRealtimeTable"
+    effect    = "Allow"
+    actions   = ["dynamodb:DescribeTable"]
+    resources = [data.terraform_remote_state.realtime.outputs.realtime_table_arn]
+  }
+
+  statement {
+    sid    = "ReadRealtimeStreams"
+    effect = "Allow"
+    actions = [
+      "kinesis:DescribeStream",
+      "kinesis:DescribeStreamSummary",
+    ]
+    resources = [
+      data.terraform_remote_state.realtime.outputs.kinesis_stream_arn,
+      data.terraform_remote_state.realtime.outputs.settlement_stream_arn,
+    ]
+  }
+
+  statement {
+    sid       = "ReadRealtimeFirehose"
+    effect    = "Allow"
+    actions   = ["firehose:DescribeDeliveryStream"]
+    resources = ["arn:aws:firehose:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:deliverystream/${data.terraform_remote_state.realtime.outputs.firehose_delivery_stream_name}"]
+  }
+
+  statement {
+    sid       = "ReadFlinkRole"
+    effect    = "Allow"
+    actions   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies"]
+    resources = [data.aws_iam_role.realtime_flink.arn]
+  }
+
+  # CloudWatch DescribeLogGroups is not resource-scoped by the AWS API.
+  statement {
+    sid       = "ReadRealtimeLogs"
+    effect    = "Allow"
+    actions   = ["logs:DescribeLogGroups"]
+    resources = ["*"]
+  }
 }
 
 resource "aws_iam_role_policy" "github_actions_runtime_deploy" {

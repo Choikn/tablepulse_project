@@ -49,7 +49,7 @@ uv run python main.py
 ## MSF 번들 빌드 및 배포 (Build & deploy)
 
 ```bash
-./scripts/build_bundle.sh                    # -> flink/build/app.zip 생성
+bash scripts/build_bundle.sh                 # -> flink/build/app.zip 생성
 
 LAKE=$(cd ../infra/stacks/realtime && terraform output -raw lake_bucket_name)
 KEY=system/flink/artifacts/app-$(date +%Y%m%d%H%M%S).zip
@@ -66,6 +66,13 @@ aws kinesisanalyticsv2 start-application \
 ```
 
 `terraform plan` 및 `validate`는 실제 번들 파일이 S3에 없어도 통과합니다 (`flink_app_bundle_s3_key` 기본값으로 플레이스홀더 키가 지정되어 있음).
+
+main 브랜치 CD에서는 위 빌더를 재사용한다. `flink/**`, 관련 contract 또는
+realtime Terraform 변경이 있으면 번들을
+`system/flink/artifacts/app-<commit-sha>.zip`에 업로드하고, realtime Terraform
+stack에 해당 key를 전달해 plan/apply한다. 동일 SHA artifact가 이미 존재하면
+SHA-256 metadata를 검증하고 덮어쓰지 않는다. Terraform plan에 Flink application
+이외의 변경이나 delete가 포함되면 자동 배포를 중단한다.
 
 ## 배포 후 스모크 테스트 (완료 기준, Done-criteria)
 
