@@ -7,7 +7,6 @@ data "terraform_remote_state" "realtime" {
     region = var.aws_region
   }
 }
-
 data "aws_caller_identity" "current" {}
 
 data "aws_partition" "current" {}
@@ -32,7 +31,9 @@ resource "aws_athena_workgroup" "batch" {
   state       = "ENABLED"
 
   configuration {
-    enforce_workgroup_configuration    = true
+    # TRE-45 CTAS writes each baseline to its explicit gold/<dataset>/current/
+    # location. Workgroup enforcement would reject CTAS external_location.
+    enforce_workgroup_configuration    = false
     publish_cloudwatch_metrics_enabled = true
 
     result_configuration {
@@ -61,6 +62,7 @@ resource "aws_iam_policy" "batch_lake_execution" {
           StringLike = {
             "s3:prefix" = [
               "bronze/*",
+              "reference/*",
               "silver/*",
               "gold/*",
               "ops/*",
@@ -85,6 +87,7 @@ resource "aws_iam_policy" "batch_lake_execution" {
           "s3:DeleteObject"
         ]
         Resource = [
+          "${local.lake_bucket_arn}/reference/*",
           "${local.lake_bucket_arn}/silver/*",
           "${local.lake_bucket_arn}/gold/*",
           "${local.lake_bucket_arn}/ops/*",

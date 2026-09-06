@@ -1,0 +1,294 @@
+"""Reusable Athena SQL for the TRE-45 Gold baseline smoke."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+SEAT_COUNT_BUCKET_SQL = """CASE
+    WHEN r.seat_count <= 20 THEN '00_20'
+    WHEN r.seat_count <= 40 THEN '21_40'
+    WHEN r.seat_count <= 60 THEN '41_60'
+    ELSE '61_plus'
+END"""
+
+
+@dataclass(frozen=True, slots=True)
+class BaselineSpec:
+    dataset: str
+    domain: str
+    level: str
+
+
+BASELINE_SPECS = (
+    BaselineSpec("store_ingredient_consumption_baseline", "ingredient", "store"),
+    BaselineSpec("area_ingredient_consumption_baseline", "ingredient", "area"),
+    BaselineSpec("cohort_ingredient_consumption_baseline", "ingredient", "cohort"),
+    BaselineSpec("store_menu_sales_baseline", "menu", "store"),
+    BaselineSpec("area_menu_sales_baseline", "menu", "area"),
+    BaselineSpec("cohort_menu_sales_baseline", "menu", "cohort"),
+)
+
+
+def reference_table_queries(
+    *, database: str, bucket: str, snapshot_id: str
+) -> list[str]:
+    database_name = _identifier(database, "database")
+    store_table = _table_name(database_name, "tre45_reference_store")
+    area_table = _table_name(database_name, "tre45_reference_area")
+    root = f"s3://{bucket}/reference/snapshot_id={snapshot_id}"
+    return [
+        f"DROP TABLE IF EXISTS {store_table}",
+        f"""CREATE EXTERNAL TABLE {store_table} (
+  store_id string,
+  name string,
+  area_id string,
+  store_size string,
+  seat_count int,
+  opened_at string,
+  is_active boolean
+)
+ROW FORMAT SERDE 'org.openx.data.jsonserde.JsonSerDe'
+LOCATION '{root}/store/'""",
+        f"DROP TABLE IF EXISTS {area_table}",
+        f"""CREATE EXTERNAL TABLE {area_table} (
+  area_id string,
+  region string,
+  district string,
+  commercial_type string
+)
+ROW FORMAT SERDE 'org.openx.data.jsonserde.JsonSerDe'
+LOCATION '{root}/area/'""",
+    ]
+
+
+def build_baseline_ctas(
+    spec: BaselineSpec,
+    *,
+    database: str,
+    historical_run_id: str,
+    processing_run_id: str,
+    output_location: str,
+) -> str:
+    database_name = _identifier(database, "database")
+    source = _source_ctes(spec.domain, database, historical_run_id)
+    select_keys, group_keys = _level_projection(spec.level, spec.domain)
+    output_table = _table_name(database_name, _identifier(spec.dataset, "dataset"))
+    return f"""CREATE TABLE {output_table}
+WITH (
+  format = 'PARQUET',
+  external_location = '{output_location}',
+  write_compression = 'SNAPPY'
+) AS
+WITH
+{source},
+bounds AS (
+  SELECT min(business_date) AS min_date, max(business_date) AS max_date
+  FROM scoped
+),
+calendar AS (
+  SELECT d AS business_date
+  FROM bounds
+  CROSS JOIN UNNEST(sequence(min_date, max_date, interval '1' day)) AS t(d)
+),
+hours AS (
+  SELECT h AS hour_of_day
+  FROM UNNEST(sequence(0, 23)) AS t(h)
+),
+entities AS (
+  SELECT DISTINCT store_id, entity_id
+  FROM scoped
+),
+observed AS (
+  SELECT
+    store_id,
+    entity_id,
+    business_date,
+    hour_of_day,
+    sum(quantity) AS hourly_quantity,
+    count(*) AS observation_count
+  FROM scoped
+  GROUP BY 1,2,3,4
+),
+framed AS (
+  SELECT
+    e.store_id,
+    e.entity_id,
+    c.business_date,
+    day_of_week(c.business_date) AS day_of_week,
+    h.hour_of_day,
+    coalesce(o.hourly_quantity, CAST(0 AS decimal(18,4))) AS hourly_quantity,
+    coalesce(o.observation_count, 0) AS observation_count
+  FROM entities e
+  CROSS JOIN calendar c
+  CROSS JOIN hours h
+  LEFT JOIN observed o
+    ON o.store_id = e.store_id
+   AND o.entity_id = e.entity_id
+   AND o.business_date = c.business_date
+   AND o.hour_of_day = h.hour_of_day
+),
+enriched AS (
+  SELECT
+    f.*,
+    r.area_id,
+    r.store_size AS store_size_bucket,
+    {SEAT_COUNT_BUCKET_SQL} AS seat_count_bucket,
+    a.commercial_type
+  FROM framed f
+    JOIN {_table_name(database_name, "tre45_reference_store")} r
+      ON r.store_id = f.store_id
+    JOIN {_table_name(database_name, "tre45_reference_area")} a
+      ON a.area_id = r.area_id
+  WHERE r.is_active = true
+    AND f.business_date >= CAST(r.opened_at AS date)
+)
+SELECT
+  {select_keys},
+  CAST(avg(hourly_quantity) AS decimal(18,4)) AS baseline_rate,
+  CAST(count(DISTINCT business_date) AS bigint) AS baseline_sample_days,
+  CAST(sum(observation_count) AS bigint) AS baseline_observation_count,
+  CAST(current_timestamp AS timestamp) AS baseline_updated_at,
+  '{_sql_literal(processing_run_id)}' AS processing_run_id
+FROM enriched
+GROUP BY {group_keys}
+HAVING sum(observation_count) > 0"""
+
+
+def validation_queries(spec: BaselineSpec, *, database: str) -> list[tuple[str, str]]:
+    database_name = _identifier(database, "database")
+    table = _table_name(database_name, _identifier(spec.dataset, "dataset"))
+    select_keys = _output_select_keys(spec.level, spec.domain)
+    group_keys = _output_group_keys(spec.level, spec.domain)
+    duplicate_query = (
+        f"SELECT count(*) AS duplicate_groups FROM "
+        f"(SELECT {select_keys}, count(*) c FROM {table} "
+        f"GROUP BY {group_keys} HAVING count(*) > 1)"
+    )
+    return [
+        (
+            f"{spec.dataset}:invalid_metrics",
+            f"SELECT count(*) AS invalid_rows FROM {table} "
+            "WHERE baseline_rate < 0 OR baseline_sample_days <= 0 "
+            "OR baseline_observation_count <= 0 OR processing_run_id IS NULL",
+        ),
+        (f"{spec.dataset}:duplicate_grain", duplicate_query),
+        (f"{spec.dataset}:row_count", f"SELECT count(*) AS row_count FROM {table}"),
+    ]
+
+
+def reference_coverage_query(*, database: str, historical_run_id: str) -> str:
+    database_name = _identifier(database, "database")
+    run_id = _sql_literal(historical_run_id)
+    return f"""SELECT count(*) AS unresolved_store_count
+FROM (
+  SELECT DISTINCT store_id
+  FROM {_table_name(database_name, "fact_inventory_movement")}
+  WHERE source = 'historical-generator' AND run_id = '{run_id}'
+  UNION
+  SELECT DISTINCT store_id
+  FROM {_table_name(database_name, "fact_order_item")}
+  WHERE source = 'historical-generator' AND run_id = '{run_id}'
+) f
+LEFT JOIN {_table_name(database_name, "tre45_reference_store")} r
+  ON r.store_id = f.store_id
+LEFT JOIN {_table_name(database_name, "tre45_reference_area")} a
+  ON a.area_id = r.area_id
+WHERE r.store_id IS NULL OR a.area_id IS NULL"""
+
+
+def _source_ctes(domain: str, database: str, historical_run_id: str) -> str:
+    database_name = _identifier(database, "database")
+    run_id = _sql_literal(historical_run_id)
+    if domain == "ingredient":
+        return f"""scoped AS (
+  SELECT
+    store_id,
+    ingredient_id AS entity_id,
+    date(occurred_at AT TIME ZONE 'Asia/Seoul') AS business_date,
+    hour(occurred_at AT TIME ZONE 'Asia/Seoul') AS hour_of_day,
+    CAST(-quantity_delta AS decimal(18,4)) AS quantity
+  FROM {_table_name(database_name, "fact_inventory_movement")}
+  WHERE source = 'historical-generator'
+    AND run_id = '{run_id}'
+    AND movement_type = 'CONSUMPTION'
+)"""
+    if domain == "menu":
+        return f"""scoped AS (
+  SELECT
+    store_id,
+    menu_id AS entity_id,
+    date(occurred_at AT TIME ZONE 'Asia/Seoul') AS business_date,
+    hour(occurred_at AT TIME ZONE 'Asia/Seoul') AS hour_of_day,
+    CAST(quantity AS decimal(18,4)) AS quantity
+  FROM {_table_name(database_name, "fact_order_item")}
+  WHERE source = 'historical-generator'
+    AND run_id = '{run_id}'
+)"""
+    raise ValueError(f"unsupported baseline domain: {domain}")
+
+
+def _level_projection(level: str, domain: str) -> tuple[str, str]:
+    entity = "ingredient_id" if domain == "ingredient" else "menu_id"
+    if level == "store":
+        keys = f"store_id, entity_id AS {entity}, day_of_week, hour_of_day"
+        groups = "store_id, entity_id, day_of_week, hour_of_day"
+    elif level == "area":
+        keys = f"area_id, entity_id AS {entity}, day_of_week, hour_of_day"
+        groups = "area_id, entity_id, day_of_week, hour_of_day"
+    elif level == "cohort":
+        keys = (
+            "commercial_type, store_size_bucket, seat_count_bucket, "
+            f"entity_id AS {entity}, day_of_week, hour_of_day"
+        )
+        groups = (
+            "commercial_type, store_size_bucket, seat_count_bucket, "
+            "entity_id, day_of_week, hour_of_day"
+        )
+    else:
+        raise ValueError(f"unsupported baseline level: {level}")
+    return keys, groups
+
+
+def _output_group_keys(level: str, domain: str) -> str:
+    entity = "ingredient_id" if domain == "ingredient" else "menu_id"
+    if level == "store":
+        return f"store_id, {entity}, day_of_week, hour_of_day"
+    if level == "area":
+        return f"area_id, {entity}, day_of_week, hour_of_day"
+    if level == "cohort":
+        return (
+            "commercial_type, store_size_bucket, seat_count_bucket, "
+            f"{entity}, day_of_week, hour_of_day"
+        )
+    raise ValueError(f"unsupported baseline level: {level}")
+
+
+def _output_select_keys(level: str, domain: str) -> str:
+    entity = "ingredient_id" if domain == "ingredient" else "menu_id"
+    if level == "store":
+        return f"store_id, {entity}, day_of_week, hour_of_day"
+    if level == "area":
+        return f"area_id, {entity}, day_of_week, hour_of_day"
+    if level == "cohort":
+        return (
+            "commercial_type, store_size_bucket, seat_count_bucket, "
+            f"{entity}, day_of_week, hour_of_day"
+        )
+    raise ValueError(f"unsupported baseline level: {level}")
+
+
+def _sql_literal(value: str) -> str:
+    return value.replace("'", "''")
+
+
+def _identifier(value: str, kind: str) -> str:
+    if not _IDENTIFIER_PATTERN.fullmatch(value):
+        raise ValueError(f"invalid {kind} identifier: {value!r}")
+    return value
+
+
+def _table_name(database: str, table: str) -> str:
+    return f"{database}.{table}"

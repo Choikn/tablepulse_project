@@ -43,6 +43,11 @@ output "bootstrap_task_definition_arn" {
   value       = aws_ecs_task_definition.bootstrap.arn
 }
 
+output "reference_exporter_task_definition_arn" {
+  description = "One-off Fargate task definition for exporting PostgreSQL Reference Snapshot data"
+  value       = aws_ecs_task_definition.reference_exporter.arn
+}
+
 output "backend_task_security_group_id" {
   value = aws_security_group.backend_task.id
 }

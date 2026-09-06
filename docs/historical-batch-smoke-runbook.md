@@ -241,30 +241,78 @@ PostgreSQL Master
 
 MVP Historical 기간에는 Master가 변하지 않는다고 가정한다.
 
-Smoke에서는 최소한 다음 관계를 읽을 수 있어야 한다.
+TRE-45 smoke는 Gold 계산에 필요한 최소 Master만 PostgreSQL에서 읽는다.
 
 ```text
-store_id → area_id
-store → commercial_type / store_size / seat_count
-menu / ingredient / supplier
-menu_recipe
+Store
+- store_id
+- area_id
+- store_size
+- seat_count
+- opened_at
+- is_active
+
+Area
+- area_id
+- commercial_type
 ```
 
-Reference의 exact physical dataset/versioning은 구현 단계에서 고정하되 아직 없는 synthetic field를 임의로 추가하지 않는다.
+실행 예시:
+
+```bash
+cd <repository-root>
+
+export DATABASE_URL='postgresql+psycopg://...'
+
+uv run --project backend python backend/scripts/export_reference_snapshot.py \
+  --bucket <lake-bucket> \
+  --snapshot-id tre45-<yyyymmdd-hhmm> \
+  --region <aws-region>
+```
+
+Smoke Reference는 작은 Master dataset이므로 별도 `pyarrow` dependency를 Backend에 추가하지 않고 JSONL로 저장한다.
+
+```text
+reference/snapshot_id=<snapshot-id>/
+├── store/data.jsonl
+├── area/data.jsonl
+└── manifest.json
+```
+
+Gold 결과는 Athena CTAS에서 Parquet으로 저장된다. Reference JSONL 선택은 TRE-45 one-shot smoke의 단순화이며 향후 TRE-31에서 Reference 규모가 커지면 Parquet materializer로 교체할 수 있다.
+
+`bootstrap-snapshots/`는 Operational Bootstrap State이므로 Gold Reference로 사용하지 않는다.
 
 ## 6. Silver → Gold Baseline Smoke
 
-Ingredient:
+입력 Silver는 반드시 선택한 Historical lineage만 사용한다.
+
+```text
+source = historical-generator
+AND run_id = <historical-run-id>
+```
+
+Backend source row를 Historical baseline에 섞지 않는다.
+
+Ingredient 입력:
+
+```text
+fact_inventory_movement
+WHERE movement_type = CONSUMPTION
+```
+
+Menu 입력:
+
+```text
+fact_order_item
+```
+
+출력:
 
 ```text
 store_ingredient_consumption_baseline
 area_ingredient_consumption_baseline
 cohort_ingredient_consumption_baseline
-```
-
-Menu:
-
-```text
 store_menu_sales_baseline
 area_menu_sales_baseline
 cohort_menu_sales_baseline
@@ -284,7 +332,44 @@ Cohort
   + entity_id + day_of_week + hour_of_day
 ```
 
-Ingredient 핵심 Metric 이름은 `avg_consumption_quantity_per_hour` 방향을 사용한다.
+`entity_id`는 Ingredient dataset에서는 `ingredient_id`, Menu dataset에서는 `menu_id`다.
+
+### baseline_rate
+
+TRE-45에서 Decision contract가 읽는 canonical metric은 `baseline_rate` 하나다.
+
+```text
+Ingredient baseline_rate
+= 해당 요일/시간대의 평균 시간당 Ingredient 소비량
+
+Menu baseline_rate
+= 해당 요일/시간대의 평균 시간당 Menu 판매수량
+```
+
+Event row에 직접 `AVG(quantity)`를 적용하지 않는다. 먼저 Store + Entity + Business Date + Hour 단위로 수량을 합산하고, Historical 기간의 날짜/시간 frame을 만든 뒤 활동이 없었던 시간은 0으로 채워 평균한다.
+
+Store가 개점하기 전 날짜는 sample에 포함하지 않는다.
+
+Area/Cohort baseline은 target Store의 cold-start fallback에 사용할 rate이므로 Area 전체 총량이 아니라 같은 Area/Cohort에 속한 **Store-hour observation의 평균 rate**로 계산한다. 따라서 Store 수가 많은 Area가 단순히 총량 때문에 큰 baseline을 갖지 않는다.
+
+Cohort v1:
+
+```text
+commercial_type
++ store_size_bucket
++ seat_count_bucket
+```
+
+`store_size_bucket`은 현재 Master의 categorical `store_size`를 그대로 사용한다.
+
+`seat_count_bucket`:
+
+```text
+0-20  → 00_20
+21-40 → 21_40
+41-60 → 41_60
+61+   → 61_plus
+```
 
 최소 provenance:
 
@@ -295,7 +380,67 @@ baseline_updated_at
 processing_run_id
 ```
 
-정확한 Gold 구조는 [`data-processing/03-reference-and-gold.md`](data-processing/03-reference-and-gold.md)를 따른다.
+### 실행
+
+현재 `application-batch` stack output에서 lake bucket / Glue database / Athena WorkGroup을 확인한다.
+
+그 뒤:
+
+```bash
+cd <repository-root>
+
+uv run --project backend python backend/scripts/run_tre45_gold_smoke.py \
+  --database <glue-database> \
+  --workgroup <athena-workgroup> \
+  --bucket <lake-bucket> \
+  --historical-run-id <historical-run-id> \
+  --processing-run-id tre45-<yyyymmdd-hhmm> \
+  --reference-snapshot-id <snapshot-id> \
+  --region <aws-region>
+```
+
+예를 들어 기존 Historical run `20260801-34`를 smoke 대상으로 사용할 수 있다면 `--historical-run-id 20260801-34`를 전달한다.
+
+Runner는 다음 순서로 실행한다.
+
+```text
+Reference external table 등록
+→ Historical Fact의 Reference coverage 검증
+→ 6개 Gold current dataset 생성
+→ metric/grain validation
+→ ops/gold-smoke manifest 기록
+```
+
+결과 Parquet:
+
+```text
+gold/<dataset>/current/
+```
+
+Evidence:
+
+```text
+ops/gold-smoke/processing_run_id=<processing-run-id>/manifest.json
+```
+
+### TRE-45 smoke idempotency 경계
+
+TRE-45는 아직 production Gold publisher가 아니다. 현재 Gold consumer가 없는 수동 smoke라는 전제에서 같은 dataset의 Glue table을 drop하고 `gold/<dataset>/current/` prefix를 비운 뒤 CTAS로 다시 만든다.
+
+따라서 같은 input을 재실행해 append 중복이 생기지는 않지만, 이 방식은 production atomic publish contract가 아니다. TRE-31에서 정식 periodic Gold를 구현할 때 Iceberg snapshot/transaction 또는 동등한 safe publish 전략을 별도로 확정한다.
+
+로컬에서 runner를 실행하는 AWS principal에는 최소한 다음 권한이 필요하다.
+
+```text
+S3 reference/silver read
+S3 gold/ops/Athena result read-write
+Glue table read-write
+Athena WorkGroup query 실행
+```
+
+Terraform의 batch execution policy에도 `reference/*` 접근을 포함시켜 향후 batch compute가 동일 경로를 재사용할 수 있게 한다.
+
+정확한 Gold 의미는 [`data-processing/03-reference-and-gold.md`](data-processing/03-reference-and-gold.md)를 따른다.
 
 ## 7. Cold Start 후보 확인
 
@@ -308,7 +453,14 @@ STORE
 → REALTIME_ONLY
 ```
 
-Smoke 단계에서는 Decision Service 전체를 구현하지 않아도 된다. 각 Grain의 Baseline Row가 생성되고 sample metadata가 존재하는지 확인하면 된다.
+Smoke 단계에서는 Decision Service 전체를 구현하지 않는다. 각 Grain의 Baseline Row와 sample metadata가 생성되는지만 검증한다.
+
+현재 repository seed는 Store 2개가 모두 `AREA-001`에 속한다. 실제 배포 Master도 같은 topology라면 `AREA 없음 → 동일 COHORT 존재`인 Case C를 실제 Store 기준으로 만들 수 없다. 이 경우 synthetic Master를 몰래 추가하지 않고 다음 중 하나로 evidence를 남긴다.
+
+1. Cohort baseline row 자체가 정상 생성/조회되는 것을 검증하고 Case C topology 부재를 기록한다.
+2. 실제 Master에 두 번째 Area의 peer Store가 추가된 뒤 Case C를 재검증한다.
+
+Resolver 선택 로직 자체는 TRE-39 책임이다.
 
 ## 8. 정식 Batch로 승격
 

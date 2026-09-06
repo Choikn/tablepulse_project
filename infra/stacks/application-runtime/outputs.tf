@@ -27,6 +27,11 @@ output "bootstrap_task_definition_arn" {
   value       = module.application_runtime.bootstrap_task_definition_arn
 }
 
+output "reference_exporter_task_definition_arn" {
+  description = "RunTask target for TRE-45 PostgreSQL Reference Snapshot export"
+  value       = module.application_runtime.reference_exporter_task_definition_arn
+}
+
 output "rds_postgres_address" {
   value = module.database.address
 }

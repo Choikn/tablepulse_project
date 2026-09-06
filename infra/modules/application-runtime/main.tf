@@ -160,6 +160,19 @@ resource "aws_iam_role_policy" "bootstrap_snapshot_read" {
   policy = data.aws_iam_policy_document.bootstrap_snapshot_read.json
 }
 
+data "aws_iam_policy_document" "bootstrap_reference_write" {
+  statement {
+    actions   = ["s3:PutObject"]
+    resources = ["${var.lake_bucket_arn}/reference/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "bootstrap_reference_write" {
+  name   = "${local.name_prefix}-bootstrap-reference-write"
+  role   = aws_iam_role.bootstrap.id
+  policy = data.aws_iam_policy_document.bootstrap_reference_write.json
+}
+
 resource "aws_security_group" "alb" {
   name        = "${local.name_prefix}-backend-alb"
   description = "Internal HTTP ingress for the TABLEPULSE Backend API"
@@ -389,6 +402,41 @@ resource "aws_ecs_task_definition" "bootstrap" {
           awslogs-group         = aws_cloudwatch_log_group.bootstrap.name
           awslogs-region        = var.aws_region
           awslogs-stream-prefix = "ecs"
+        }
+      }
+    }
+  ])
+
+  tags = var.tags
+}
+
+# One-off task for exporting the PostgreSQL Store/Area master snapshot used by
+# the TRE-45 Gold smoke. It is not an ECS service; operators choose the
+# snapshot id through a RunTask command override.
+resource "aws_ecs_task_definition" "reference_exporter" {
+  family                   = "${local.name_prefix}-reference-exporter"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = "256"
+  memory                   = "512"
+  execution_role_arn       = aws_iam_role.task_execution.arn
+  task_role_arn            = aws_iam_role.bootstrap.arn
+
+  container_definitions = jsonencode([
+    {
+      name        = "reference-exporter"
+      image       = local.image_uri
+      essential   = true
+      entryPoint  = ["python", "backend/scripts/export_reference_snapshot.py"]
+      command     = ["--bucket", replace(var.lake_bucket_arn, "arn:aws:s3:::", ""), "--snapshot-id", "override", "--region", var.aws_region]
+      environment = local.common_environment
+      secrets     = local.database_secret
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          awslogs-group         = aws_cloudwatch_log_group.bootstrap.name
+          awslogs-region        = var.aws_region
+          awslogs-stream-prefix = "reference-exporter"
         }
       }
     }

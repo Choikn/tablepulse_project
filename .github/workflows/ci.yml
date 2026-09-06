@@ -14,7 +14,10 @@ concurrency:
     cancel-in-progress: true
 
 permissions:
-    actions: read
+    # Terraform application-runtime refreshes repository Actions variables.
+    # The variables API requires write-level Actions permission even for the
+    # provider's read/refresh operation.
+    actions: write
     contents: read
     pull-requests: read
     id-token: write
