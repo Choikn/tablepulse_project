@@ -72,9 +72,13 @@ resource "aws_iam_role" "github_actions_runtime_deploy" {
 
 data "aws_iam_policy_document" "github_actions_runtime_deploy" {
   statement {
-    sid       = "EcsTaskDefinitionDeployment"
-    effect    = "Allow"
-    actions   = ["ecs:RegisterTaskDefinition", "ecs:DeregisterTaskDefinition"]
+    sid    = "EcsTaskDefinitionDeployment"
+    effect = "Allow"
+    actions = [
+      "ecs:RegisterTaskDefinition",
+      "ecs:DeregisterTaskDefinition",
+      "ecs:TagResource",
+    ]
     resources = ["*"]
   }
 
