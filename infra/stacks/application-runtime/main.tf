@@ -28,6 +28,16 @@ data "terraform_remote_state" "realtime" {
   }
 }
 
+data "terraform_remote_state" "batch" {
+  backend = "s3"
+
+  config = {
+    bucket = var.state_bucket_name
+    key    = "${var.project_name}/${var.environment}/application-batch/terraform.tfstate"
+    region = var.aws_region
+  }
+}
+
 locals {
   application_tags = {
     Project     = "TABLEPULSE"
@@ -64,6 +74,10 @@ module "application_runtime" {
   kinesis_stream_name             = data.terraform_remote_state.realtime.outputs.kinesis_stream_name
   kinesis_stream_arn              = data.terraform_remote_state.realtime.outputs.kinesis_stream_arn
   lake_bucket_arn                 = data.terraform_remote_state.realtime.outputs.lake_bucket_arn
+  lake_bucket_name                = data.terraform_remote_state.realtime.outputs.lake_bucket_name
+  athena_database_name            = data.terraform_remote_state.batch.outputs.glue_database_name
+  athena_workgroup_name           = data.terraform_remote_state.batch.outputs.athena_workgroup_name
+  realtime_table_name             = data.terraform_remote_state.realtime.outputs.realtime_table_name
   backend_image_tag               = var.backend_image_tag
   generator_image_tag             = var.generator_image_tag
   backend_desired_count           = var.backend_desired_count

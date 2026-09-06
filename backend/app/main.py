@@ -11,9 +11,17 @@ from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import boto3
 from backend.app.api import create_router
 from backend.app.bootstrap import bootstrap_from_snapshot
 from backend.app.db import create_session_factory
+from backend.app.decision.adapters.baseline import (
+    AthenaGoldBaselineReader,
+    AthenaPointQuery,
+)
+from backend.app.decision.adapters.operational import PostgresDecisionReferenceReader
+from backend.app.decision.adapters.realtime import DynamoDBRealtimePrimitiveReader
+from backend.app.decision_api import DecisionApplicationService, create_decision_router
 from backend.app.events import (
     EventPublisher,
     FileEventPublisher,
@@ -180,7 +188,58 @@ def create_app(
         }
 
     app.include_router(create_router(runtime.service))
+    decision_router = _create_decision_router(runtime, effective_settings, current_time)
+    if decision_router is not None:
+        app.include_router(decision_router)
     return app
+
+
+def _create_decision_router(
+    runtime: BackendRuntime,
+    settings: BackendSettings,
+    now: Callable[[], datetime],
+):
+    """Wire TRE-40 adapters only when production decision settings are present."""
+    if runtime.persistence_backend is not PersistenceBackend.POSTGRES:
+        return None
+    if os.getenv("DECISION_API_ENABLED", "false").lower() in {"0", "false", "no"}:
+        return None
+    required = {
+        "LAKE_BUCKET_NAME": os.getenv("LAKE_BUCKET_NAME"),
+        "ATHENA_DATABASE_NAME": os.getenv("ATHENA_DATABASE_NAME"),
+        "ATHENA_WORKGROUP_NAME": os.getenv("ATHENA_WORKGROUP_NAME"),
+        "REALTIME_TABLE_NAME": os.getenv("REALTIME_TABLE_NAME"),
+    }
+    if any(value is None for value in required.values()):
+        raise ValueError(
+            "Decision API requires LAKE_BUCKET_NAME, ATHENA_DATABASE_NAME, "
+            "ATHENA_WORKGROUP_NAME, and REALTIME_TABLE_NAME "
+            "when DECISION_API_ENABLED=true"
+        )
+    if not isinstance(runtime.service, PostgresOperationalMutationService):
+        return None
+    region = os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION")
+    ddb = boto3.client("dynamodb", region_name=region)
+    s3 = boto3.client("s3", region_name=region)
+    athena = boto3.client("athena", region_name=region)
+    query = AthenaPointQuery(
+        athena,
+        database=required["ATHENA_DATABASE_NAME"],
+        workgroup=required["ATHENA_WORKGROUP_NAME"],
+    )
+    decision = DecisionApplicationService(
+        DynamoDBRealtimePrimitiveReader(
+            ddb,
+            required["REALTIME_TABLE_NAME"],
+        ),
+        AthenaGoldBaselineReader(s3, query, bucket=required["LAKE_BUCKET_NAME"]),
+        PostgresDecisionReferenceReader(
+            create_session_factory(settings.database_url),
+        ),
+        [ingredient.ingredient_id for ingredient in runtime.master_data.ingredients],
+        now=now,
+    )
+    return create_decision_router(decision)
 
 
 def _publisher_from_settings(settings: BackendSettings) -> EventPublisher:

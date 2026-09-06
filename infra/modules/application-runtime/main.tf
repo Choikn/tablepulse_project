@@ -7,6 +7,13 @@ locals {
     { name = "DATABASE_URL", value = local.database_url },
     { name = "TIMEZONE", value = "Asia/Seoul" },
   ]
+  decision_environment = concat(local.common_environment, [
+    { name = "DECISION_API_ENABLED", value = "true" },
+    { name = "LAKE_BUCKET_NAME", value = var.lake_bucket_name },
+    { name = "ATHENA_DATABASE_NAME", value = var.athena_database_name },
+    { name = "ATHENA_WORKGROUP_NAME", value = var.athena_workgroup_name },
+    { name = "REALTIME_TABLE_NAME", value = var.realtime_table_name },
+  ])
   database_secret = [
     {
       name      = "PGPASSWORD"
@@ -14,6 +21,9 @@ locals {
     }
   ]
 }
+
+data "aws_caller_identity" "current" {}
+data "aws_partition" "current" {}
 
 resource "aws_ecr_repository" "backend_runtime" {
   name                 = "${local.name_prefix}-backend-runtime"
@@ -107,6 +117,58 @@ resource "aws_iam_role" "backend_api" {
   name               = "${local.name_prefix}-backend-api"
   assume_role_policy = data.aws_iam_policy_document.task_assume_role.json
   tags               = var.tags
+}
+
+data "aws_iam_policy_document" "backend_decision_read" {
+  statement {
+    sid       = "ReadRealtimeState"
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem"]
+    resources = ["arn:${data.aws_partition.current.partition}:dynamodb:${var.aws_region}:${data.aws_caller_identity.current.account_id}:table/${var.realtime_table_name}"]
+  }
+
+  statement {
+    sid       = "ReadGoldObjects"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${var.lake_bucket_arn}/gold/*"]
+  }
+
+  statement {
+    sid    = "ReadGoldCatalog"
+    effect = "Allow"
+    actions = [
+      "glue:GetDatabase",
+      "glue:GetTable",
+      "glue:GetTables",
+      "glue:GetPartitions",
+      "glue:BatchGetPartition",
+    ]
+    resources = [
+      "arn:${data.aws_partition.current.partition}:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:catalog",
+      "arn:${data.aws_partition.current.partition}:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:database/${var.athena_database_name}",
+      "arn:${data.aws_partition.current.partition}:glue:${var.aws_region}:${data.aws_caller_identity.current.account_id}:table/${var.athena_database_name}/*",
+    ]
+  }
+
+  statement {
+    sid    = "QueryGold"
+    effect = "Allow"
+    actions = [
+      "athena:StartQueryExecution",
+      "athena:GetQueryExecution",
+      "athena:GetQueryResults",
+    ]
+    resources = [
+      "arn:${data.aws_partition.current.partition}:athena:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workgroup/${var.athena_workgroup_name}",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "backend_decision_read" {
+  name   = "${local.name_prefix}-backend-decision-read"
+  role   = aws_iam_role.backend_api.id
+  policy = data.aws_iam_policy_document.backend_decision_read.json
 }
 
 resource "aws_iam_role" "outbox_worker" {
@@ -316,7 +378,7 @@ resource "aws_ecs_task_definition" "backend_api" {
       image        = local.image_uri
       essential    = true
       portMappings = [{ containerPort = 8000, protocol = "tcp" }]
-      environment  = local.common_environment
+      environment  = local.decision_environment
       secrets      = local.database_secret
       logConfiguration = {
         logDriver = "awslogs"

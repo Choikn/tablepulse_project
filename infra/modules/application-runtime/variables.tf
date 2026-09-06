@@ -58,6 +58,26 @@ variable "lake_bucket_arn" {
   type        = string
 }
 
+variable "lake_bucket_name" {
+  description = "Data Lake S3 버킷 이름 (Decision API baseline pointer 조회용)"
+  type        = string
+}
+
+variable "athena_database_name" {
+  description = "Decision API가 사용하는 Glue/Athena database 이름"
+  type        = string
+}
+
+variable "athena_workgroup_name" {
+  description = "Decision API가 사용하는 Athena WorkGroup 이름"
+  type        = string
+}
+
+variable "realtime_table_name" {
+  description = "Realtime inventory state DynamoDB table 이름"
+  type        = string
+}
+
 variable "backend_image_tag" {
   description = "Immutable ECR image tag to deploy; replace bootstrap before scaling services above zero"
   type        = string
