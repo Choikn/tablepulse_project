@@ -51,6 +51,14 @@ output "silver_etl_ecr_repository_url" {
   value       = module.compute.silver_etl_ecr_repository_url
 }
 
+output "periodic_gold_lambda_arn" {
+  value = module.compute.periodic_gold_function_arn
+}
+
+output "periodic_gold_ecr_repository_url" {
+  value = module.compute.periodic_gold_ecr_repository_url
+}
+
 output "silver_batch_state_machine_arn" {
   description = "TRE-26 Bronze -> Silver canonical batch Step Functions(Express) ARN"
   value       = module.batch.state_machine_arn

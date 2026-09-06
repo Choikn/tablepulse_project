@@ -47,6 +47,14 @@ Gold Job은 필요한 Dataset만 읽는다. 예를 들어 Area Baseline을 계�
 
 Reference Snapshot의 실제 저장 모습은 Dataset별 JSON/Parquet row로 생각하면 된다. 다음 값은 구조를 보여주는 예시다.
 
+`snapshot_id`는 immutable identifier이며 재사용하거나 같은 ID로 exporter를
+동시에 실행하지 않는다. Exporter는 기존 manifest, Store object, Area object 중
+하나라도 발견하면 accidental retry/overwrite를 거부한다. 새 snapshot은 Store와
+Area dataset을 모두 저장한 뒤 마지막에 `status = COMPLETE` manifest를
+publish하며, 이 manifest가 authoritative completion marker다. 기존 AWS
+snapshot과의 호환을 위해 status가 없는 legacy manifest도 지원하지만, Gold
+resolver는 manifest count뿐 아니라 실제 Store/Area object 존재 여부도 확인한다.
+
 ```json
 {
   "store_id": "store_001",
@@ -387,3 +395,48 @@ PostgreSQL Current Data ───┘
 ```
 
 Gold는 Decision Service에 Historical Context를 제공한다.
+
+## 10. Periodic Gold 운영 계약 (TRE-31)
+
+Periodic Gold는 특정 Historical `run_id`가 아니라 Canonical Silver 전체를
+`[window_start, as_of)` 범위로 재계산한다. 기본 rolling window는 84일이며,
+business date/hour와 zero-fill, `opened_at` 제외 규칙은 위 Baseline 계약을
+그대로 따른다. 한 실행에서는 PostgreSQL Master를 한 번 Reference Snapshot으로
+고정하고 6개 Baseline을 동일 snapshot으로 계산한다.
+
+실행은 다음 순서를 따른다.
+
+```text
+Reference Snapshot → Candidate Build → Validation → Publish → Current Gold
+```
+
+Candidate는 `gold/<dataset>/runs/<processing_run_id>/`에 먼저 기록한다.
+row count, 음수 metric, duplicate grain, lineage를 검증하기 전에는 current
+경로를 변경하지 않는다. 빈 window나 validation 실패는 기존 Current Gold를
+유지하며, 실행 manifest는 `ops/gold-runs/processing_run_id=<id>/manifest.json`
+에 기록한다. 재실행은 같은 `as_of`와 window에서 deterministic 결과를 내야 한다.
+
+Scheduled execution은 기존 Silver scheduler와 하나의 STANDARD Step Functions
+workflow를 재사용한다.
+
+```text
+EventBridge Scheduler (15:00, 22:00 Asia/Seoul)
+→ SilverETL Lambda
+→ PeriodicGold Lambda (Silver 성공 후에만 실행)
+→ Athena candidate build/validation
+→ manifest COMPLETE
+→ gold/current.json
+```
+
+`SilverETL`이 반환한 resolved `target_date`의 다음 KST 자정을 Gold `as_of`로
+사용하여 `[window_start, as_of)`를 결정한다. Gold Lambda invocation의 AWS
+request ID로 고유 `processing_run_id`를 만든다. 실행 시작 시 완료된
+유효하고 완료된 `postgresql-master` Reference manifest 중 최신 항목을 한 번 resolve하고, 그
+`reference_snapshot_id`를 7개 dataset 전체에 고정한다. 최신 판단은
+`created_at`을 사용하며 legacy manifest에는 S3 `LastModified`를 사용한다.
+Reference export 자체는 별도 운영 절차이고, 완료 snapshot이 하나도 없으면
+publish 전에 workflow가 실패한다.
+
+7개 Athena CTAS와 validation이 EXPRESS의 5분 제한을 넘길 수 있어 workflow는
+STANDARD다. Silver 실패 시 Gold는 실행되지 않는다. Gold 실패 시 workflow도
+실패하며 기존 `gold/current.json`은 유지되거나 verify 실패 시 복원된다.

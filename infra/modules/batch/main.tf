@@ -21,17 +21,22 @@ resource "aws_iam_role_policy" "invoke_lambda" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = ["lambda:InvokeFunction"]
-        Resource = [var.silver_etl_lambda_arn]
+        Effect = "Allow"
+        Action = ["lambda:InvokeFunction"]
+        Resource = [
+          var.silver_etl_lambda_arn,
+          var.periodic_gold_lambda_arn,
+        ]
       }
     ]
   })
 }
 
 resource "aws_sfn_state_machine" "silver_batch" {
-  name     = "${var.project_name}-${var.environment}-silver-batch"
-  type     = "EXPRESS"
+  name = "${var.project_name}-${var.environment}-silver-batch"
+  # Periodic Gold synchronously executes Athena CTAS and validation queries.
+  # Its 15-minute Lambda boundary does not fit the five-minute EXPRESS limit.
+  type     = "STANDARD"
   role_arn = aws_iam_role.state_machine.arn
 
   definition = jsonencode({
@@ -44,6 +49,15 @@ resource "aws_sfn_state_machine" "silver_batch" {
         Parameters = {
           "input.$"        = "$"
           "execution_id.$" = "$$.Execution.Id"
+        }
+        Next = "PeriodicGold"
+      }
+      PeriodicGold = {
+        Type     = "Task"
+        Resource = var.periodic_gold_lambda_arn
+        Parameters = {
+          "target_date.$"     = "$.target_date"
+          history_window_days = 84
         }
         End = true
       }

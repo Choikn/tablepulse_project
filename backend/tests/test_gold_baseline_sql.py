@@ -2,6 +2,8 @@ from backend.app.gold_baseline_sql import (
     BASELINE_SPECS,
     SEAT_COUNT_BUCKET_SQL,
     build_baseline_ctas,
+    build_hq_store_daily_ctas,
+    periodic_reference_coverage_query,
     reference_coverage_query,
     reference_table_queries,
     validation_queries,
@@ -57,6 +59,50 @@ def test_menu_ctas_uses_order_items_and_does_not_apply_consumption_filter() -> N
     assert "CAST(quantity AS decimal(18,4))" in sql
     assert "movement_type = 'CONSUMPTION'" not in sql
     assert "area_id, entity_id AS menu_id" in sql
+
+
+def test_periodic_ctas_uses_rolling_window_without_source_or_run_filter() -> None:
+    sql = build_baseline_ctas(
+        _spec("store_menu_sales_baseline"),
+        database="tablepulse_dev_lake",
+        as_of="2026-09-06T00:00:00+09:00",
+        history_window_days=84,
+        processing_run_id="periodic-1",
+        output_location="s3://lake/gold/runs/periodic-1/",
+        output_table="store_menu_sales_baseline__periodic_1",
+    )
+    assert "occurred_at >= from_iso8601_timestamp" in sql
+    assert "occurred_at < from_iso8601_timestamp" in sql
+    assert "source = 'historical-generator'" not in sql
+    assert "run_id =" not in sql
+    assert (
+        "CREATE TABLE tablepulse_dev_lake.store_menu_sales_baseline__periodic_1"
+        in sql
+    )
+
+
+def test_hq_daily_ctas_uses_canonical_silver_and_daily_grain() -> None:
+    sql = build_hq_store_daily_ctas(
+        database="tablepulse_dev_lake",
+        processing_run_id="gold-1",
+        output_location="s3://lake/gold/hq/runs/gold-1/",
+        as_of="2026-09-06T00:00:00+09:00",
+    )
+    assert "fact_order" in sql and "fact_order_item" in sql
+    assert "count(DISTINCT order_id)" in sql
+    assert "sum(total_amount)" in sql
+    assert "sum(quantity)" in sql
+    assert "source =" not in sql
+    assert "business_date" in sql
+
+
+def test_periodic_coverage_is_window_scoped_and_source_independent() -> None:
+    sql = periodic_reference_coverage_query(
+        database="tablepulse_dev_lake",
+        as_of="2026-09-06T00:00:00+09:00",
+    )
+    assert "from_iso8601_timestamp" in sql
+    assert "source = 'historical-generator'" not in sql
 
 
 def test_cohort_ctas_uses_existing_store_size_and_explicit_seat_buckets() -> None:

@@ -61,8 +61,8 @@ resource "aws_lambda_function" "silver_etl" {
   # Historical candidate build is bounded-memory but still scans a complete
   # run. The measured legacy replay was ~543 seconds, so leave recovery room
   # without changing the normal scheduled batch semantics.
-  timeout       = 900
-  memory_size   = 1024
+  timeout     = 900
+  memory_size = 1024
 
   environment {
     variables = {
@@ -74,4 +74,33 @@ resource "aws_lambda_function" "silver_etl" {
   # image_uri가 가리키는 태그가 ECR에 실제로 push되기 전까지는 apply가
   # 이 리소스에서 실패한다(정상) - aws_ecr_repository만 먼저 만들어지고,
   # 로컬에서 docker build/push로 이미지를 올린 뒤 다시 apply해야 한다.
+}
+
+# Periodic Gold uses a separate lightweight image because the Silver image is
+# intentionally dedicated to PyIceberg. Both CLI and Lambda invoke the shared
+# backend/scripts/run_periodic_gold.py implementation.
+resource "aws_ecr_repository" "periodic_gold" {
+  name                 = "${var.project_name}-${var.environment}-periodic-gold"
+  image_tag_mutability = "MUTABLE"
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+}
+
+resource "aws_lambda_function" "periodic_gold" {
+  function_name = "${var.project_name}-${var.environment}-periodic-gold"
+  role          = aws_iam_role.lambda_execution.arn
+  package_type  = "Image"
+  image_uri     = "${aws_ecr_repository.periodic_gold.repository_url}:${var.periodic_gold_image_tag}"
+  timeout       = 900
+  memory_size   = 512
+
+  environment {
+    variables = {
+      GLUE_DATABASE_NAME    = var.glue_database_name
+      LAKE_BUCKET_NAME      = var.lake_bucket_name
+      ATHENA_WORKGROUP_NAME = var.athena_workgroup_name
+    }
+  }
 }

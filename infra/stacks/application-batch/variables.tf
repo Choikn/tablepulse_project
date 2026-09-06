@@ -43,3 +43,9 @@ variable "silver_etl_image_tag" {
   type        = string
   default     = "latest"
 }
+
+variable "periodic_gold_image_tag" {
+  description = "Periodic Gold Lambda image tag already pushed to ECR"
+  type        = string
+  default     = "latest"
+}

@@ -30,3 +30,14 @@ variable "silver_etl_image_tag" {
   type        = string
   default     = "latest"
 }
+
+variable "periodic_gold_image_tag" {
+  description = "Periodic Gold Lambda container image tag"
+  type        = string
+  default     = "latest"
+}
+
+variable "athena_workgroup_name" {
+  description = "Athena WorkGroup used by Periodic Gold"
+  type        = string
+}

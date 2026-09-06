@@ -73,6 +73,12 @@ resource "aws_iam_policy" "batch_lake_execution" {
         }
       },
       {
+        Sid      = "ReadLakeBucketLocation"
+        Effect   = "Allow"
+        Action   = ["s3:GetBucketLocation"]
+        Resource = local.lake_bucket_arn
+      },
+      {
         Sid      = "ReadBronze"
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
@@ -139,12 +145,14 @@ resource "aws_iam_policy" "batch_lake_execution" {
 module "compute" {
   source = "../../modules/compute"
 
-  project_name           = var.project_name
-  environment            = var.environment
-  lake_lambda_policy_arn = aws_iam_policy.batch_lake_execution.arn
-  glue_database_name     = aws_glue_catalog_database.lake.name
-  lake_bucket_name       = local.lake_bucket_name
-  silver_etl_image_tag   = var.silver_etl_image_tag
+  project_name            = var.project_name
+  environment             = var.environment
+  lake_lambda_policy_arn  = aws_iam_policy.batch_lake_execution.arn
+  glue_database_name      = aws_glue_catalog_database.lake.name
+  lake_bucket_name        = local.lake_bucket_name
+  silver_etl_image_tag    = var.silver_etl_image_tag
+  periodic_gold_image_tag = var.periodic_gold_image_tag
+  athena_workgroup_name   = aws_athena_workgroup.batch.name
 }
 
 module "batch" {
@@ -153,6 +161,7 @@ module "batch" {
   project_name                     = var.project_name
   environment                      = var.environment
   silver_etl_lambda_arn            = module.compute.silver_etl_function_arn
+  periodic_gold_lambda_arn         = module.compute.periodic_gold_function_arn
   silver_batch_schedule_expression = var.silver_batch_schedule_expression
   silver_batch_schedule_timezone   = var.silver_batch_schedule_timezone
 }

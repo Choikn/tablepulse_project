@@ -15,6 +15,11 @@ variable "silver_etl_lambda_arn" {
   type        = string
 }
 
+variable "periodic_gold_lambda_arn" {
+  description = "Periodic Gold Lambda ARN invoked after Silver succeeds"
+  type        = string
+}
+
 variable "silver_batch_schedule_expression" {
   description = <<-EOT
     TRE-26 Silver 배치를 자동 실행할 EventBridge Scheduler cron/rate

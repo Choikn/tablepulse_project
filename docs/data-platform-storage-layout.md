@@ -151,6 +151,12 @@ Gold Batch가 운영 PostgreSQL을 매번 직접 대량 JOIN하지 않는다.
 
 MVP에서는 Historical 기간 동안 Master Data가 변하지 않는다고 가정하므로 하나의 일관된 snapshot으로 해당 기간을 해석할 수 있다.
 
+Reference `snapshot_id`는 immutable하며 동일 ID 재사용과 동시 export를
+금지한다. `store/data.jsonl`과 `area/data.jsonl` 저장이 모두 성공한 뒤
+`manifest.json`을 마지막에 publish하고, 신규 manifest는 `status = COMPLETE`를
+가진다. Status가 없는 legacy manifest는 호환 목적으로 읽을 수 있지만 실제 두
+dataset object가 모두 존재해야 유효한 completed snapshot으로 간주한다.
+
 정확한 dataset 이름/versioning은 Reference Snapshot 구현 시 확정한다. 아직 고정되지 않은 `snapshot_id`, `valid_from` 같은 필드를 이 문서에서 임의로 contract화하지 않는다.
 
 ## 7. Silver
@@ -178,6 +184,14 @@ Iceberg physical object path 자체를 Business Contract로 사용하지 않는�
 ## 8. Gold
 
 Gold에는 Historical Baseline / Analytics를 저장한다.
+
+Periodic Gold의 authoritative current는 dataset별 latest prefix가 아니라
+`gold/current.json` 하나의 run-level pointer다. Pointer가 가리키는 모든 baseline과
+`hq_store_daily_performance`는 동일한 `processing_run_id`, `reference_snapshot_id`,
+`window_start`, `as_of`를 공유한다. 실제 후보 파일은
+`gold/<dataset>/runs/<processing_run_id>/`에 immutable하게 남고, 실행 manifest는
+`ops/gold-runs/processing_run_id=<id>/manifest.json`에 기록된다. Consumer는
+lexicographic latest를 추측하지 않고 반드시 current pointer를 먼저 resolve한다.
 
 ```text
 store_ingredient_consumption_baseline
@@ -268,6 +282,13 @@ system/batch-artifacts/
 ```
 
 Business query는 `system/`을 분석 데이터처럼 사용하지 않는다.
+
+Periodic Gold의 authoritative pointer는 단일
+`s3://<lake>/gold/current.json` object다. 기존 EventBridge Scheduler가
+Silver/Gold STANDARD workflow를 하루 두 번 실행하고, Silver 성공 후에만
+Periodic Gold가 새 immutable run prefix를 생성한다. Consumer는 S3 prefix나
+Glue table timestamp로 latest를 추측하지 않고 이 pointer의 7개 dataset
+location을 함께 resolve한다.
 
 ## 12. Source of Truth
 

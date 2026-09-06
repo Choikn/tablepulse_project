@@ -155,6 +155,20 @@ Silver는 Event를 Canonical Business Fact로 변환한다.
 
 Gold는 Historical Context다.
 
+Periodic production flow는 기존 하나의 EventBridge Scheduler에서 시작한다.
+
+```text
+Scheduler (Asia/Seoul 15:00, 22:00)
+→ STANDARD Step Functions
+→ SilverETL success
+→ PeriodicGold
+→ gold/current.json
+```
+
+두 workload는 독립 cron의 시차가 아니라 workflow dependency로 연결한다.
+Silver 또는 Gold가 실패하면 workflow가 실패하며, Gold validation 전에는
+Current pointer를 변경하지 않는다.
+
 ```text
 PostgreSQL Master
 → S3 Reference Snapshot
