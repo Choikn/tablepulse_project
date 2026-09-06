@@ -3,8 +3,8 @@ environment  = "dev"
 aws_region   = "ca-central-1"
 
 # Match the images currently deployed in the dev ECS services.
-backend_image_tag               = "bootstrap-20260904-111302"
-generator_image_tag             = "sha-6dc7e82bafa2fa34302a8f495be99f7ab5d13f9d"
+backend_image_tag               = "sha-8fe4131aacba26f1aa8868282d93726e21fdab4e"
+generator_image_tag             = "sha-8fe4131aacba26f1aa8868282d93726e21fdab4e"
 backend_desired_count           = 1
 outbox_worker_desired_count     = 1
 realtime_producer_desired_count = 5
