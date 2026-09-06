@@ -95,6 +95,8 @@ from rebuild_artifacts import (
 )
 from subset_replacement import HISTORICAL_SOURCE, publish_subset
 
+import ops_log
+
 LAKE_BUCKET = os.environ["LAKE_BUCKET_NAME"]
 GLUE_DATABASE_NAME = os.environ["GLUE_DATABASE_NAME"]
 
@@ -354,9 +356,72 @@ def _lookup_existing_processed_at(
 
 
 def handler(event, context):
-    if (event or {}).get("operation") in REBUILD_PHASES:
-        return _handle_rebuild(event or {}, context)
+    """TRE-32: log exactly one ops_processing_run row per invocation, then
+    dispatch to the real work. Every path below -- success or exception --
+    must produce a row, since diagnosing failures is the whole point of this
+    log; see ops_log.py's module docstring for the reasoning.
+    """
+    started_at = utc_now_text()
+    request_id = getattr(context, "aws_request_id", None) or "unknown"
+    safe_event = event if isinstance(event, dict) else {}
+    operation = safe_event.get("operation")
+    phase = operation if operation in REBUILD_PHASES else "daily"
+    processing_run_id = _best_effort_processing_run_id(safe_event, phase, context)
 
+    try:
+        if phase == "daily":
+            result = _run_daily_batch(event, context)
+        else:
+            result = _handle_rebuild(safe_event, context)
+    except Exception as exc:
+        ops_log.log_processing_run_event(
+            LAKE_BUCKET,
+            processing_run_id=processing_run_id,
+            phase=phase,
+            status="FAILED",
+            started_at=started_at,
+            request_id=request_id,
+            error=repr(exc),
+        )
+        raise
+
+    processing_run_id = result.get("processing_run_id", processing_run_id)
+    ops_log.log_processing_run_event(
+        LAKE_BUCKET,
+        processing_run_id=processing_run_id,
+        phase=phase,
+        status="SUCCEEDED",
+        started_at=started_at,
+        request_id=request_id,
+        input_mode=result.get("input_mode"),
+        target_date=result.get("target_date"),
+        historical_run_id=result.get("historical_run_id"),
+        execution_id=safe_event.get("execution_id"),
+        counts=result,
+    )
+    return result
+
+
+def _best_effort_processing_run_id(safe_event: dict, phase: str, context) -> str:
+    """Same fallback order _resolve_bronze_input/_resolve_rebuild_request use,
+    but this must never raise -- a malformed request still needs a row in the
+    ops log, ideally one that still names the run it belongs to.
+    """
+    if phase == "daily":
+        payload = safe_event.get("input", safe_event)
+        payload = payload if isinstance(payload, dict) else {}
+        candidate = payload.get("processing_run_id") or safe_event.get("execution_id")
+    else:
+        payload = safe_event.get("request", safe_event)
+        payload = payload if isinstance(payload, dict) else {}
+        candidate = payload.get("processing_run_id")
+
+    if isinstance(candidate, str) and candidate:
+        return candidate
+    return getattr(context, "aws_request_id", None) or "unknown"
+
+
+def _run_daily_batch(event, context):
     bronze_input = _resolve_bronze_input(event, context)
     processed_at = datetime.now(timezone.utc)
 

@@ -12,5 +12,6 @@ RUN pip install --no-cache-dir -r requirements.txt --target "${LAMBDA_TASK_ROOT}
 COPY handler.py ${LAMBDA_TASK_ROOT}
 COPY subset_replacement.py ${LAMBDA_TASK_ROOT}
 COPY rebuild_artifacts.py ${LAMBDA_TASK_ROOT}
+COPY ops_log.py ${LAMBDA_TASK_ROOT}
 
 CMD ["handler.handler"]

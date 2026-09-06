@@ -6,7 +6,7 @@ def _repo_root() -> Path:
 
 
 def test_scheduled_workflow_runs_silver_then_gold() -> None:
-    source = (_repo_root() / "infra/modules/batch/main.tf").read_text()
+    source = (_repo_root() / "infra/modules/batch/main.tf").read_text(encoding="utf-8")
 
     assert 'Next = "PeriodicGold"' in source
     assert "Resource = var.periodic_gold_lambda_arn" in source
@@ -15,7 +15,7 @@ def test_scheduled_workflow_runs_silver_then_gold() -> None:
 
 
 def test_state_machine_iam_is_scoped_to_both_lambdas() -> None:
-    source = (_repo_root() / "infra/modules/batch/main.tf").read_text()
+    source = (_repo_root() / "infra/modules/batch/main.tf").read_text(encoding="utf-8")
 
     assert "var.silver_etl_lambda_arn," in source
     assert "var.periodic_gold_lambda_arn," in source

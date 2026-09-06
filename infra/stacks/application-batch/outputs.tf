@@ -73,3 +73,26 @@ output "silver_batch_schedule_arn" {
   description = "TRE-26 Silver 배치 자동 실행용 EventBridge Scheduler ARN"
   value       = module.batch.schedule_arn
 }
+
+# ---------------------------------------------------------------------------
+# TRE-32: Observability / Processing Traceability
+# ---------------------------------------------------------------------------
+output "ops_processing_run_table_name" {
+  description = "TRE-32 append-only Processing Traceability 로그 Athena table"
+  value       = aws_glue_catalog_table.ops_processing_run.name
+}
+
+output "silver_etl_errors_alarm_arn" {
+  description = "TRE-32 Silver ETL Lambda Errors CloudWatch Alarm ARN"
+  value       = module.observability.silver_etl_errors_alarm_arn
+}
+
+output "silver_batch_execution_failed_alarm_arn" {
+  description = "TRE-32 daily Silver batch(EXPRESS) 실행 실패 CloudWatch Alarm ARN"
+  value       = module.observability.silver_batch_execution_failed_alarm_arn
+}
+
+output "historical_silver_rebuild_execution_failed_alarm_arn" {
+  description = "TRE-32 Historical subset rebuild(STANDARD) 실행 실패 CloudWatch Alarm ARN"
+  value       = module.observability.historical_silver_rebuild_execution_failed_alarm_arn
+}

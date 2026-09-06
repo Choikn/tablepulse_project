@@ -58,6 +58,12 @@ resource "aws_sfn_state_machine" "silver_batch" {
         Parameters = {
           "target_date.$"     = "$.target_date"
           history_window_days = 84
+          # TRE-32: without this, the Gold half of a daily execution has no
+          # field in common with its preceding SilverETL row in
+          # ops_processing_run (Gold generates its own processing_run_id
+          # independent of the execution). Passing execution_id lets both
+          # rows be joined back to the same Step Functions execution.
+          "execution_id.$" = "$$.Execution.Id"
         }
         End = true
       }
