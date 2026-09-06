@@ -15,6 +15,17 @@ SEAT_COUNT_BUCKET_SQL = """CASE
 END"""
 
 
+def seat_count_bucket(seat_count: int) -> str:
+    """Python equivalent of the validated TRE-31 cohort SQL transform."""
+    if seat_count <= 20:
+        return "00_20"
+    if seat_count <= 40:
+        return "21_40"
+    if seat_count <= 60:
+        return "41_60"
+    return "61_plus"
+
+
 @dataclass(frozen=True, slots=True)
 class BaselineSpec:
     dataset: str

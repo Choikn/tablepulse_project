@@ -192,6 +192,10 @@ Periodic Gold의 authoritative current는 dataset별 latest prefix가 아니라
 `gold/<dataset>/runs/<processing_run_id>/`에 immutable하게 남고, 실행 manifest는
 `ops/gold-runs/processing_run_id=<id>/manifest.json`에 기록된다. Consumer는
 lexicographic latest를 추측하지 않고 반드시 current pointer를 먼저 resolve한다.
+Decision serving의 TRE-40 Baseline Adapter도 pointer를 한 번 읽어 current run을
+고정한 뒤, 그 run의 Store/Area/Cohort ingredient candidate를 Athena로 point query한다.
+Pointer의 dataset location 또는 row `processing_run_id`가 고정된 run과 다르면 결과를
+사용하지 않는다.
 
 ```text
 store_ingredient_consumption_baseline
@@ -235,6 +239,11 @@ provisional_updated_at
 ```
 
 별도의 DynamoDB `SETTLEMENT#...` item을 기본 설계로 두지 않는다.
+
+TRE-40 Realtime Adapter는 이 storage row의
+`recent_consumption_quantity_1h`를 TRE-39 domain의
+`recent_consumption_rate_per_hour`로 정규화한다. DynamoDB key와 AttributeValue,
+freshness 판정 같은 물리 세부사항은 Decision Core로 전달하지 않는다.
 
 Reconciliation용 최근 Flink window metadata는 별도 logical item/key로 유지할 수 있으며 상세 기준은 `data-processing/04-realtime-processing.md`와 Linear TRE-29를 따른다.
 

@@ -20,6 +20,20 @@ PostgreSQL Current Data ─────┘
 
 Decision Service는 Event를 저장하거나 Historical Baseline을 만드는 Batch Job이 아니다.
 
+Storage 접근과 Decision 계산 사이에는 TRE-40 adapter boundary를 둔다.
+
+```text
+DynamoDB inventory_realtime_state → Realtime Adapter
+S3 gold/current.json + Athena Gold → Baseline Adapter
+PostgreSQL operational state       → Operational Adapter
+                                  → TRE-39 normalized domain types
+                                  → Decision Core
+```
+
+Adapter는 storage 조회와 타입/단위 정규화를 담당한다. Decision Core는 storage key,
+S3 location, Athena table, ORM model을 알지 않고 Resolver, Forecast, Risk,
+Recommendation만 수행한다.
+
 ## 2. Realtime 입력
 
 Ingredient 판단에 사용하는 기본 Realtime 입력은 `inventory_realtime_state`다.
@@ -121,6 +135,12 @@ PostgreSQL Current
 
 이 JSON은 Decision 계산에 필요한 입력 형태를 설명하기 위한 예시이며 PostgreSQL 물리 테이블 하나의 row를 의미하지 않는다.
 
+현재 PostgreSQL schema에서 Purchase Order는 Store/Ingredient당 current record이며
+상태는 `ORDERED` 또는 `RECEIVED`다. 부분 입고 수량은 표현하지 않으므로 TRE-40은
+`ORDERED`의 전체 발주수량을 outstanding으로 합산하고 `RECEIVED`는 제외한다.
+Supplier의 `lead_time_days`는 시간으로 변환한다. Safety buffer와 target coverage는
+명시적인 adapter config이며 DB에 존재하지 않는 값을 추측해서 읽지 않는다.
+
 ## 5. Baseline Resolver
 
 Ingredient별로 사용할 Historical Baseline을 다음 순서로 찾는다.
@@ -182,6 +202,23 @@ recent_consumption_rate_per_hour
 ```
 
 따라서 Realtime State의 원천 측정값과 Forecast Algorithm이 사용하는 Rate를 구분한다.
+TRE-40 Realtime Adapter가 이 이름과 단위의 경계를 담당하며, 정확히 1시간 누적값인
+현재 storage field는 동일한 수치의 `recent_consumption_rate_per_hour`로 변환한다.
+freshness와 storage quality도 adapter에서 정규화하고, Core는 정규화된 quality에 따라
+realtime rate 사용 여부를 결정한다.
+
+### Gold Baseline 읽기 계약
+
+TRE-40 Baseline Adapter는 `s3://<lake>/gold/current.json`을 authoritative pointer로
+한 번 읽어 run을 고정한다. S3 prefix나 Glue timestamp에서 latest를 추측하지 않는다.
+고정된 run의 Store, Area, Cohort ingredient dataset을 각각 Athena point query하고,
+가능한 candidate를 모두 Core에 전달한다. STORE → AREA → COHORT 선택은 adapter가
+아니라 TRE-39 Resolver 책임이다. Pointer location과 row의 `processing_run_id`가
+일치하지 않거나 동일 grain이 둘 이상이면 correctness error다.
+
+현재 Gold는 Parquet run prefix와 Glue candidate table로 publish되므로, 요청마다 전체
+Parquet object를 내려받아 scan하지 않고 Athena point query를 사용한다. 이는 MVP
+경계이며 향후 serving store로 바뀌어도 Core와 port 계약은 유지한다.
 
 ## 7. Forecast
 
