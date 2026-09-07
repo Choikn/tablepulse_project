@@ -29,7 +29,10 @@ concurrency:
 
 env:
   AWS_REGION: ${{ vars.AWS_REGION || 'ca-central-1' }}
-
+  AWS_CD_ROLE_ARN: arn:aws:iam::827913617635:role/tablepulse-dev-github-actions-cd
+  ECR_BACKEND_REPOSITORY: tablepulse-dev-backend-runtime
+  ECR_GENERATOR_REPOSITORY: tablepulse-dev-generator-runtime
+  AWS_RUNTIME_DEPLOY_ROLE_ARN: arn:aws:iam::827913617635:role/tablepulse-dev-github-actions-runtime-deploy
 jobs:
   changes:
     name: Detect changed paths
@@ -70,10 +73,10 @@ jobs:
 
       - name: Validate required repository variables
         env:
-          AWS_CD_ROLE_ARN: ${{ vars.AWS_CD_ROLE_ARN }}
-          AWS_RUNTIME_DEPLOY_ROLE_ARN: ${{ vars.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
-          ECR_BACKEND_REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY }}
-          ECR_GENERATOR_REPOSITORY: ${{ vars.ECR_GENERATOR_REPOSITORY }}
+          AWS_CD_ROLE_ARN: ${{ env.AWS_CD_ROLE_ARN }}
+          AWS_RUNTIME_DEPLOY_ROLE_ARN: ${{ env.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
+          ECR_BACKEND_REPOSITORY: ${{ env.ECR_BACKEND_REPOSITORY }}
+          ECR_GENERATOR_REPOSITORY: ${{ env.ECR_GENERATOR_REPOSITORY }}
         shell: bash
         run: |
           for name in AWS_CD_ROLE_ARN AWS_RUNTIME_DEPLOY_ROLE_ARN ECR_BACKEND_REPOSITORY ECR_GENERATOR_REPOSITORY; do
@@ -86,7 +89,7 @@ jobs:
       - name: Configure AWS credentials through GitHub OIDC
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
         with:
-          role-to-assume: ${{ vars.AWS_CD_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_CD_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Authenticate Docker with Amazon ECR
@@ -103,7 +106,7 @@ jobs:
         id: backend
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
-          REPOSITORY: ${{ vars.ECR_BACKEND_REPOSITORY }}
+          REPOSITORY: ${{ env.ECR_BACKEND_REPOSITORY }}
         shell: bash
         run: |
           image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
@@ -115,7 +118,7 @@ jobs:
         id: generator
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
-          REPOSITORY: ${{ vars.ECR_GENERATOR_REPOSITORY }}
+          REPOSITORY: ${{ env.ECR_GENERATOR_REPOSITORY }}
         shell: bash
         run: |
           image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
@@ -147,7 +150,7 @@ jobs:
       - name: Configure deployment credentials through GitHub OIDC
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
         with:
-          role-to-assume: ${{ vars.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
@@ -222,7 +225,7 @@ jobs:
       - name: Configure deployment credentials through GitHub OIDC
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
         with:
-          role-to-assume: ${{ vars.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e

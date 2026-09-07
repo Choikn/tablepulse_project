@@ -379,27 +379,3 @@ resource "aws_iam_role_policy" "github_actions_runtime_refresh_read" {
   role   = aws_iam_role.github_actions_runtime_deploy.id
   policy = data.aws_iam_policy_document.github_actions_runtime_refresh_read.json
 }
-
-resource "github_actions_variable" "aws_cd_role_arn" {
-  repository    = data.terraform_remote_state.bootstrap.outputs.github_repo
-  variable_name = "AWS_CD_ROLE_ARN"
-  value         = aws_iam_role.github_actions_cd.arn
-}
-
-resource "github_actions_variable" "ecr_backend_repository" {
-  repository    = data.terraform_remote_state.bootstrap.outputs.github_repo
-  variable_name = "ECR_BACKEND_REPOSITORY"
-  value         = module.application_runtime.ecr_repository_name
-}
-
-resource "github_actions_variable" "ecr_generator_repository" {
-  repository    = data.terraform_remote_state.bootstrap.outputs.github_repo
-  variable_name = "ECR_GENERATOR_REPOSITORY"
-  value         = module.application_runtime.generator_ecr_repository_name
-}
-
-resource "github_actions_variable" "aws_runtime_deploy_role_arn" {
-  repository    = data.terraform_remote_state.bootstrap.outputs.github_repo
-  variable_name = "AWS_RUNTIME_DEPLOY_ROLE_ARN"
-  value         = aws_iam_role.github_actions_runtime_deploy.arn
-}
