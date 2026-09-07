@@ -282,6 +282,7 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
     actions = [
       "iam:GetRole",
       "iam:ListAttachedRolePolicies",
+      "iam:ListRolePolicies",
     ]
     resources = [
       data.aws_iam_role.realtime_flink.arn,
@@ -309,15 +310,26 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
       "s3:GetBucketVersioning",
       "s3:GetEncryptionConfiguration",
       "s3:GetBucketPublicAccessBlock",
+      "s3:ListBucket",
     ]
     resources = [data.terraform_remote_state.realtime.outputs.lake_bucket_arn]
   }
 
   statement {
-    sid       = "ReadMetricAlarms"
-    effect    = "Allow"
-    actions   = ["cloudwatch:DescribeAlarms"]
+    sid    = "ReadMetricAlarms"
+    effect = "Allow"
+    actions = [
+      "cloudwatch:DescribeAlarms",
+      "cloudwatch:ListTagsForResource",
+    ]
     resources = ["*"]
+  }
+
+  statement {
+    sid       = "ReadRealtimeTableTags"
+    effect    = "Allow"
+    actions   = ["dynamodb:ListTagsOfResource"]
+    resources = [data.terraform_remote_state.realtime.outputs.realtime_table_arn]
   }
 }
 
