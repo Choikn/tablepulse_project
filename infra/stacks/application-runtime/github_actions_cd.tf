@@ -267,23 +267,35 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
   }
 
   statement {
-    sid       = "ReadRealtimeTableBackups"
-    effect    = "Allow"
-    actions   = ["dynamodb:DescribeContinuousBackups"]
+    sid    = "ReadRealtimeTableBackups"
+    effect = "Allow"
+    actions = [
+      "dynamodb:DescribeContinuousBackups",
+      "dynamodb:DescribeTimeToLive",
+    ]
     resources = [data.terraform_remote_state.realtime.outputs.realtime_table_arn]
   }
 
   statement {
-    sid       = "ReadFlinkRoleAttachments"
-    effect    = "Allow"
-    actions   = ["iam:ListAttachedRolePolicies"]
-    resources = [data.aws_iam_role.realtime_flink.arn]
+    sid    = "ReadFlinkRoleAttachments"
+    effect = "Allow"
+    actions = [
+      "iam:GetRole",
+      "iam:ListAttachedRolePolicies",
+    ]
+    resources = [
+      data.aws_iam_role.realtime_flink.arn,
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:role/${var.project_name}-bronze-firehose",
+    ]
   }
 
   statement {
-    sid     = "ReadRealtimeLogTags"
-    effect  = "Allow"
-    actions = ["logs:ListTagsForResource"]
+    sid    = "ReadRealtimeLogTags"
+    effect = "Allow"
+    actions = [
+      "logs:ListTagsForResource",
+      "logs:DescribeLogStreams",
+    ]
     resources = [
       "arn:aws:logs:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:log-group:/aws/kinesis-analytics/${var.project_name}-realtime",
       "arn:aws:logs:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:log-group:/aws/kinesisfirehose/${var.project_name}-bronze",
@@ -299,6 +311,13 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
       "s3:GetBucketPublicAccessBlock",
     ]
     resources = [data.terraform_remote_state.realtime.outputs.lake_bucket_arn]
+  }
+
+  statement {
+    sid       = "ReadMetricAlarms"
+    effect    = "Allow"
+    actions   = ["cloudwatch:DescribeAlarms"]
+    resources = ["*"]
   }
 }
 
