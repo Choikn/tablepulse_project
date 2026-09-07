@@ -325,6 +325,7 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
       "s3:GetBucketTagging",
       "s3:GetBucketLifecycleConfiguration",
       "s3:GetLifecycleConfiguration",
+      "s3:GetReplicationConfiguration",
       "s3:GetBucketReplication",
       "s3:ListBucket",
     ]
