@@ -421,6 +421,19 @@ def _best_effort_processing_run_id(safe_event: dict, phase: str, context) -> str
     return getattr(context, "aws_request_id", None) or "unknown"
 
 
+def _bronze_sources(bronze_input: BronzeInput) -> dict[str, tuple[str, ...]]:
+    """TRE-32 follow-up: run-level Bronze->Silver lineage. Records exactly
+    which Bronze prefixes fed this run, per event_type. Deliberately prefix-
+    level (bounded by len(EVENT_TYPES)) rather than per-event_id (unbounded --
+    would blow up ops_processing_run row size for large batches). Combined
+    with read_counts this still answers "which Bronze data produced this
+    Silver output"; finer-grained per-event_id lineage already lives on every
+    Fact row (see _map_record's `lineage` dict: event_id + processing_run_id +
+    ingested_at) for anyone who needs that grain.
+    """
+    return {event_type: _bronze_prefixes(bronze_input, event_type) for event_type in EVENT_TYPES}
+
+
 def _run_daily_batch(event, context):
     bronze_input = _resolve_bronze_input(event, context)
     processed_at = datetime.now(timezone.utc)
@@ -428,13 +441,12 @@ def _run_daily_batch(event, context):
     rows_by_table: dict[str, list[dict]] = {name: [] for name in FACT_SCHEMAS}
     read_counts: dict[str, int] = {}
     skipped_counts: dict[str, int] = {}
+    bronze_sources = _bronze_sources(bronze_input)
 
     for event_type in EVENT_TYPES:
         count = 0
         skipped = 0
-        for key, record in _read_bronze_prefixes(
-            _bronze_prefixes(bronze_input, event_type)
-        ):
+        for key, record in _read_bronze_prefixes(bronze_sources[event_type]):
             try:
                 _map_record(
                     event_type,
@@ -491,6 +503,7 @@ def _run_daily_batch(event, context):
         "target_date": bronze_input.target_date,
         "historical_run_id": bronze_input.historical_run_id,
         "processing_run_id": bronze_input.processing_run_id,
+        "bronze_sources": bronze_sources,
         "read_counts": read_counts,
         "skipped_counts": skipped_counts,
         "mapped_counts": mapped_counts,

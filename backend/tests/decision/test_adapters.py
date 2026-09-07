@@ -162,10 +162,10 @@ class Query:
         return self.rows_by_level.get("cohort", [])
 
 
-def _pointer():
+def _pointer(run_id: str = "run-1"):
     return current_pointer(
         "lake",
-        PeriodicGoldRun("run-1", "ref-1", datetime(2026, 9, 6, tzinfo=UTC)),
+        PeriodicGoldRun(run_id, "ref-1", datetime(2026, 9, 6, tzinfo=UTC)),
     )
 
 
@@ -180,6 +180,34 @@ def _baseline_row(run_id="run-1"):
 
 
 PROFILE = StoreDecisionProfile("store-1", "area-1", "office", "medium", "21_40")
+
+
+@pytest.fixture(autouse=True)
+def _serving_trace_log(monkeypatch):
+    """Stub out the TRE-32 serving-trace write every AthenaGoldBaselineReader
+    now performs inside read_baselines() on a run_id change.
+
+    ops_log.log_processing_run_event targets a real boto3 S3 client -- a
+    separate thing from the fake `S3` reader stub used throughout this file
+    for `_read_current()` -- so leaving it unpatched would mean every test
+    in this module attempts a real network call to AWS on its first (and
+    each run_id-changing) read_baselines() call. It never raises on
+    failure (see backend/app/ops_log.py), so tests wouldn't fail outright,
+    but they would hang on a doomed connection attempt instead of running
+    fast and offline like the rest of this suite. Recording calls here
+    also lets the dedup-behavior tests below assert on what was (and
+    wasn't) logged.
+    """
+    calls: list[dict[str, object]] = []
+
+    def _fake_log(*_args, **kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(
+        "backend.app.decision.adapters.baseline.ops_log.log_processing_run_event",
+        _fake_log,
+    )
+    return calls
 
 
 def test_baseline_adapter_reads_all_candidates_from_one_pointer() -> None:
@@ -251,6 +279,59 @@ def test_baseline_adapter_rejects_location_and_metric_errors() -> None:
         AthenaGoldBaselineReader(
             S3(_pointer()), Query({"store": [malformed_time]}), bucket="lake"
         ).read_baselines(PROFILE, "ingredient-1", day_of_week=1, hour_of_day=12)
+
+
+def test_baseline_reader_logs_serving_trace_on_first_call(_serving_trace_log) -> None:
+    reader = AthenaGoldBaselineReader(
+        S3(_pointer()), Query({"store": [_baseline_row()]}), bucket="lake"
+    )
+    reader.read_baselines(PROFILE, "ingredient-1", day_of_week=1, hour_of_day=12)
+    assert len(_serving_trace_log) == 1
+    logged = _serving_trace_log[0]
+    assert logged["processing_run_id"] == "run-1"
+    assert logged["phase"] == "serving"
+    assert logged["status"] == "SUCCEEDED"
+    assert logged["counts"]["previous_run_id"] is None
+    assert logged["counts"]["datasets"] == _pointer()["datasets"]
+
+
+def test_baseline_reader_does_not_log_duplicate_serving_trace_for_same_run(
+    _serving_trace_log,
+) -> None:
+    reader = AthenaGoldBaselineReader(
+        S3(_pointer()), Query({"store": [_baseline_row()]}), bucket="lake"
+    )
+    reader.read_baselines(PROFILE, "ingredient-1", day_of_week=1, hour_of_day=12)
+    reader.read_baselines(PROFILE, "ingredient-1", day_of_week=2, hour_of_day=13)
+    reader.read_baselines(PROFILE, "ingredient-1", day_of_week=3, hour_of_day=14)
+    assert len(_serving_trace_log) == 1
+
+
+def test_baseline_reader_logs_run_id_change_with_previous_run_id(
+    _serving_trace_log,
+) -> None:
+    class SwitchableS3:
+        def __init__(self, pointer):
+            self.pointer = pointer
+
+        def get_object(self, **kwargs):
+            return {"Body": BytesIO(json.dumps(self.pointer).encode())}
+
+    s3 = SwitchableS3(_pointer("run-1"))
+    reader = AthenaGoldBaselineReader(
+        s3, Query({"store": [_baseline_row("run-1")]}), bucket="lake"
+    )
+    reader.read_baselines(PROFILE, "ingredient-1", day_of_week=1, hour_of_day=12)
+
+    s3.pointer = _pointer("run-2")
+    reader._query = Query({"store": [_baseline_row("run-2")]})
+    reader.read_baselines(PROFILE, "ingredient-1", day_of_week=1, hour_of_day=12)
+
+    assert len(_serving_trace_log) == 2
+    assert _serving_trace_log[0]["processing_run_id"] == "run-1"
+    assert _serving_trace_log[0]["counts"]["previous_run_id"] is None
+    assert _serving_trace_log[1]["processing_run_id"] == "run-2"
+    assert _serving_trace_log[1]["counts"]["previous_run_id"] == "run-1"
 
 
 def _operational_reader(*, purchase_order_status: str = "ORDERED"):

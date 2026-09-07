@@ -18,6 +18,10 @@ output "periodic_gold_function_arn" {
   value = aws_lambda_function.periodic_gold.arn
 }
 
+output "periodic_gold_function_name" {
+  value = aws_lambda_function.periodic_gold.function_name
+}
+
 output "periodic_gold_ecr_repository_url" {
   value = aws_ecr_repository.periodic_gold.repository_url
 }

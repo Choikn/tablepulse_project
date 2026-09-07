@@ -7,7 +7,9 @@ import re
 import time
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from uuid import uuid4
 
+from backend.app import ops_log
 from backend.app.gold_publication import validate_current_pointer
 from backend.app.gold_runner import candidate_table_name
 
@@ -66,6 +68,9 @@ class AthenaGoldBaselineReader:
         self._s3 = s3_client
         self._query = query
         self._bucket = bucket
+        # TRE-32: last Gold run_id this (long-lived, per-process) reader has
+        # already logged as being served -- see _log_serving_run_if_changed.
+        self._last_logged_run_id: str | None = None
 
     def read_baselines(
         self,
@@ -79,6 +84,7 @@ class AthenaGoldBaselineReader:
             raise ValueError("invalid baseline time grain")
         pointer = self._read_current()
         run_id = str(pointer["processing_run_id"])
+        self._log_serving_run_if_changed(run_id, pointer)
         lookups = (
             (
                 BaselineSource.STORE,
@@ -133,6 +139,35 @@ class AthenaGoldBaselineReader:
                 raise BaselineAdapterError(f"processing_run_id mismatch: {dataset}")
             candidates[source] = _candidate(source, row)
         return candidates
+
+    def _log_serving_run_if_changed(
+        self, run_id: str, pointer: dict[str, object]
+    ) -> None:
+        """TRE-32: trace which Gold run this (long-lived) reader is serving.
+
+        Logs to ops_processing_run only when `run_id` changes from the last
+        one this process served -- Gold publishes ~twice a day, so most
+        requests are a no-op here. This keeps Bronze -> Silver -> Gold ->
+        Serving from dead-ending at Gold (the earlier stages are already
+        traced). Never raises: ops_log.log_processing_run_event swallows its
+        own errors, so a serving-trace failure can't break a real request.
+        """
+        if run_id == self._last_logged_run_id:
+            return
+        previous_run_id = self._last_logged_run_id
+        self._last_logged_run_id = run_id
+        ops_log.log_processing_run_event(
+            self._bucket,
+            processing_run_id=run_id,
+            phase="serving",
+            status="SUCCEEDED",
+            started_at=ops_log.utc_now_text(),
+            request_id=str(uuid4()),
+            counts={
+                "previous_run_id": previous_run_id,
+                "datasets": pointer.get("datasets"),
+            },
+        )
 
     def _read_current(self) -> dict[str, object]:
         try:

@@ -99,6 +99,24 @@ class BronzeInputTests(unittest.TestCase):
             ),
         )
 
+    def test_bronze_sources_maps_every_event_type_to_its_prefixes(self) -> None:
+        input_ = handler._resolve_bronze_input(
+            {"target_date": "2026-09-05", "processing_run_id": "realtime-smoke"},
+            _Context(),
+        )
+
+        sources = handler._bronze_sources(input_)
+
+        self.assertEqual(set(sources.keys()), set(handler.EVENT_TYPES))
+        for event_type in handler.EVENT_TYPES:
+            self.assertEqual(
+                sources[event_type], handler._bronze_prefixes(input_, event_type)
+            )
+        self.assertEqual(
+            sources["order_created"],
+            ("bronze/event_type=order_created/source=realtime/year=2026/month=09/day=05/",),
+        )
+
     def test_incomplete_historical_run_is_rejected(self) -> None:
         handler.s3 = _S3Missing()
 

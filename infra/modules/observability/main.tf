@@ -3,9 +3,11 @@
 # pipeline (Silver ETL Lambda + the two Step Functions state machines).
 #
 # 1차 범위는 지금 실제로 존재하는 파이프라인으로 한정한다. Realtime
-# 경로(Kinesis/Firehose/Managed Flink)의 alarm과 TRE-29(Reconciliation/
-# Settlement)에 대한 alarm은 각각 realtime stack, 그리고 TRE-29 구현 이후로
-# 미룬다 - writer가 없는 대상에 대한 alarm은 만들 수 없다.
+# 경로(Kinesis/Firehose/Managed Flink)의 alarm은 infra/stacks/realtime/
+# observability.tf에서, TRE-29(Reconciliation/Settlement)에 대한 alarm은
+# infra/stacks/reconciliation/observability.tf에서 각각 다룬다 - 두 경로 모두
+# 이 모듈의 변수에 default가 없어 재사용 대신 plain resource로 뒀다(각 파일
+# 상단 코멘트 참고).
 #
 # alarm_actions/ok_actions/insufficient_data_actions을 의도적으로 비워둔다:
 # 지금은 CloudWatch 콘솔에서 Alarm 상태(OK/ALARM)만 확인하면 되는 단계로
@@ -54,6 +56,20 @@ resource "aws_cloudwatch_metric_alarm" "historical_silver_rebuild_execution_fail
   namespace           = "AWS/States"
   metric_name         = "ExecutionsFailed"
   dimensions          = { StateMachineArn = var.historical_rebuild_state_machine_arn }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+}
+
+resource "aws_cloudwatch_metric_alarm" "periodic_gold_errors" {
+  alarm_name          = "${local.name_prefix}-periodic-gold-errors"
+  alarm_description   = "TRE-32: Periodic Gold Lambda가 1회 이상 에러로 종료됨 - 지금까지는 이 Lambda를 호출하는 State Machine 실행 실패(silver_batch_execution_failed)로만 간접적으로 감지됐음"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = var.periodic_gold_lambda_function_name }
   statistic           = "Sum"
   period              = 300
   evaluation_periods  = 1

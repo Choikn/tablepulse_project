@@ -176,4 +176,5 @@ module "observability" {
   silver_etl_lambda_function_name      = module.compute.silver_etl_function_name
   silver_batch_state_machine_arn       = module.batch.state_machine_arn
   historical_rebuild_state_machine_arn = module.batch.historical_rebuild_state_machine_arn
+  periodic_gold_lambda_function_name   = module.compute.periodic_gold_function_name
 }

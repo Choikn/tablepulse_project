@@ -22,3 +22,8 @@ variable "historical_rebuild_state_machine_arn" {
   description = "Alarm 대상 Historical subset rebuild(STANDARD) Step Functions ARN"
   type        = string
 }
+
+variable "periodic_gold_lambda_function_name" {
+  description = "Alarm 대상 Periodic Gold Lambda 함수 이름(AWS/Lambda 메트릭의 FunctionName dimension)"
+  type        = string
+}

@@ -327,6 +327,20 @@ ops/settlement_history/date=YYYY-MM-DD/<run_id>.jsonl
     source_event_ids[], conflict, reconciliation_run_id }
 ```
 
+### `ops_processing_run` 파티셔닝
+
+`ops_processing_run`은 다음 경로에 append-only JSON Lines로 기록된다.
+
+```text
+ops/processing_run/run_date=YYYY-MM-DD/{processing_run_id}-{phase}-{request_id}.jsonl
+```
+
+`run_date`는 배치가 처리하는 `target_date`가 아니라, 해당 이벤트가 UTC 기준으로 기록(write)된 날짜다. 예를 들어 2026-09-05 target_date를 09-06 00:10 UTC에 기록하면 `run_date=2026-09-06` 파티션에 들어간다.
+
+Glue table에서 `run_date`는 string 컬럼으로 저장되며, partition projection에서 `date` 타입으로 해석되어 Athena에서 날짜 범위 조회(예: 2026-09-01 ~ NOW)가 가능하다.
+
+`counts` 필드는 run 종류(daily / historical / gold)마다 shape이 달라 고정 스키마로 표현하지 않고 JSON 문자열로 인코딩해 저장한다. 조회 시 애플리케이션/쿼리 레벨에서 파싱이 필요하다.
+
 System artifact:
 
 ```text
