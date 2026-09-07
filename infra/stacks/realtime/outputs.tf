@@ -42,6 +42,11 @@ output "realtime_table_name" {
   value       = module.realtime.realtime_table_name
 }
 
+output "realtime_table_arn" {
+  description = "Realtime Current Read Model 단일 DynamoDB 테이블 ARN"
+  value       = module.realtime.realtime_table_arn
+}
+
 output "flink_application_name" {
   description = "Managed Service for Apache Flink 애플리케이션"
   value       = module.realtime.flink_application_name

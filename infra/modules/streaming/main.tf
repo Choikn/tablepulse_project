@@ -147,11 +147,6 @@ resource "aws_kinesis_firehose_delivery_stream" "bronze" {
       # object 안에서 레코드 사이에 개행 삽입 → NDJSON (한 object에 여러 event)
       processors {
         type = "AppendDelimiterToRecord"
-
-        parameters {
-          parameter_name  = "Delimiter"
-          parameter_value = "\\n"
-        }
       }
     }
 
