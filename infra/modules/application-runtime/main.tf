@@ -268,13 +268,6 @@ resource "aws_security_group" "alb" {
   description = "Internal HTTP ingress for the TABLEPULSE Backend API"
   vpc_id      = var.vpc_id
 
-  ingress {
-    from_port       = 80
-    to_port         = 80
-    protocol        = "tcp"
-    security_groups = [aws_security_group.realtime_producer_task.id]
-  }
-
   egress {
     from_port   = 0
     to_port     = 0
@@ -283,6 +276,19 @@ resource "aws_security_group" "alb" {
   }
 
   tags = var.tags
+}
+
+# Keep ALB ingress rules as standalone resources.  The serving stack owns the
+# Dashboard Lambda -> ALB rule; keeping the producer rule separate prevents
+# the inline aws_security_group block from trying to remove that rule during a
+# full application-runtime refresh.
+resource "aws_vpc_security_group_ingress_rule" "alb_from_realtime_producer" {
+  security_group_id            = aws_security_group.alb.id
+  referenced_security_group_id = aws_security_group.realtime_producer_task.id
+  from_port                   = 80
+  to_port                     = 80
+  ip_protocol                 = "tcp"
+  description                 = "Realtime Producer to Backend ALB"
 }
 
 resource "aws_security_group" "backend_task" {

@@ -117,6 +117,26 @@ data "aws_iam_policy_document" "github_actions_runtime_deploy" {
     ]
   }
 
+  # The application-runtime stack owns the inline policies below, including
+  # the refresh policy attached to this deployment role.  Permit Terraform to
+  # update only those policies on the roles managed by this stack; role
+  # creation/deletion and trust-policy changes remain outside this workflow.
+  statement {
+    sid    = "ManageRuntimeInlinePolicies"
+    effect = "Allow"
+    actions = [
+      "iam:DeleteRolePolicy",
+      "iam:PutRolePolicy",
+    ]
+    resources = [
+      module.application_runtime.task_execution_role_arn,
+      module.application_runtime.backend_api_task_role_arn,
+      module.application_runtime.outbox_worker_task_role_arn,
+      module.application_runtime.bootstrap_task_role_arn,
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:role/${var.project_name}-${var.environment}-github-actions-runtime-deploy",
+    ]
+  }
+
   # Terraform reads all stack states, but this deployment workflow may mutate
   # only the application-runtime state object and its native S3 lockfile.
   statement {
@@ -232,7 +252,7 @@ data "aws_iam_policy_document" "github_actions_runtime_deploy" {
     sid       = "ReadRealtimeStreamConsumer"
     effect    = "Allow"
     actions   = ["kinesis:DescribeStreamConsumer"]
-    resources = local.flink_events_efo_consumer_arn != null ? [local.flink_events_efo_consumer_arn] : []
+    resources = [local.flink_events_efo_consumer_arn_pattern]
   }
 
   statement {
@@ -263,6 +283,112 @@ data "aws_iam_policy_document" "github_actions_runtime_deploy" {
 }
 
 data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
+  # Full application-runtime refresh reads every resource in this stack.  Keep
+  # these permissions read-only; mutation permissions remain limited to the
+  # ECS rollout and Terraform state operations above.
+  statement {
+    sid    = "ReadApplicationRuntimeRoles"
+    effect = "Allow"
+    actions = [
+      "iam:GetRole",
+      "iam:GetRolePolicy",
+      "iam:ListAttachedRolePolicies",
+      "iam:ListInstanceProfilesForRole",
+      "iam:ListRolePolicies",
+    ]
+    resources = concat(
+      [
+        module.application_runtime.task_execution_role_arn,
+        module.application_runtime.backend_api_task_role_arn,
+        module.application_runtime.outbox_worker_task_role_arn,
+        module.application_runtime.bootstrap_task_role_arn,
+        "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:role/${var.project_name}-${var.environment}-github-actions-cd",
+        "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:role/${var.project_name}-${var.environment}-github-actions-runtime-deploy",
+      ],
+      [data.aws_iam_role.realtime_flink.arn],
+    )
+  }
+
+  statement {
+    sid    = "ReadApplicationRuntimeEcr"
+    effect = "Allow"
+    actions = [
+      "ecr:DescribeRepositories",
+      "ecr:ListTagsForResource",
+    ]
+    resources = [
+      module.application_runtime.ecr_repository_arn,
+      module.application_runtime.generator_ecr_repository_arn,
+    ]
+  }
+
+  statement {
+    sid    = "ReadApplicationRuntimeLogs"
+    effect = "Allow"
+    actions = [
+      "logs:DescribeLogStreams",
+      "logs:ListTagsForResource",
+    ]
+    resources = [
+      "arn:aws:logs:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:log-group:/ecs/${var.project_name}-${var.environment}/backend-api",
+      "arn:aws:logs:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:log-group:/ecs/${var.project_name}-${var.environment}/outbox-worker",
+      "arn:aws:logs:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:log-group:/ecs/${var.project_name}-${var.environment}/realtime-producer",
+      "arn:aws:logs:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:log-group:/ecs/${var.project_name}-${var.environment}/bootstrap",
+    ]
+  }
+
+  # EC2, ELBv2, and RDS describe APIs used by the provider do not all support
+  # resource-level authorization.  These statements intentionally contain no
+  # mutation actions.
+  statement {
+    sid    = "ReadApplicationRuntimeNetwork"
+    effect = "Allow"
+    actions = [
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeSecurityGroupRules",
+      "ec2:DescribeSubnets",
+      "ec2:DescribeVpcs",
+      "ec2:DescribeNetworkInterfaces",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "ReadApplicationRuntimeLoadBalancing"
+    effect = "Allow"
+    actions = [
+      "elasticloadbalancing:DescribeLoadBalancers",
+      "elasticloadbalancing:DescribeListeners",
+      "elasticloadbalancing:DescribeRules",
+      "elasticloadbalancing:DescribeTargetGroups",
+      "elasticloadbalancing:DescribeTags",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "ReadApplicationRuntimeDatabase"
+    effect = "Allow"
+    actions = [
+      "rds:DescribeDBInstances",
+      "rds:DescribeDBSubnetGroups",
+      "rds:ListTagsForResource",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "ReadTaskExecutionPolicy"
+    effect = "Allow"
+    actions = [
+      "iam:GetPolicy",
+      "iam:GetPolicyVersion",
+    ]
+    resources = [
+      "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+    ]
+  }
+
   statement {
     sid     = "ReadRealtimeStreamTags"
     effect  = "Allow"

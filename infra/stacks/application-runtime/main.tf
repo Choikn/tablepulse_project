@@ -52,10 +52,11 @@ locals {
     ManagedBy   = "Terraform"
     Stack       = "application-runtime"
   }
-  flink_events_efo_consumer_arn = try(
-    data.terraform_remote_state.realtime.outputs.flink_events_efo_consumer_arn,
-    null
-  )
+  # The realtime state was created before the EFO ARN output was introduced.
+  # Reconstruct the provider's stable consumer ARN pattern from the existing
+  # stream ARN and the resource naming convention; the suffix is the AWS
+  # registration timestamp.
+  flink_events_efo_consumer_arn_pattern = "${data.terraform_remote_state.realtime.outputs.kinesis_stream_arn}/consumer/${var.project_name}-realtime-efo:*"
 }
 
 module "database" {
