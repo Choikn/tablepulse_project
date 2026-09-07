@@ -348,6 +348,24 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
     actions   = ["dynamodb:ListTagsOfResource"]
     resources = [data.terraform_remote_state.realtime.outputs.realtime_table_arn]
   }
+
+  statement {
+    sid     = "ReadRealtimeServiceTags"
+    effect  = "Allow"
+    actions = ["kinesisanalytics:ListTagsForResource"]
+    resources = [
+      "arn:aws:kinesisanalytics:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:application/${data.terraform_remote_state.realtime.outputs.flink_application_name}",
+    ]
+  }
+
+  statement {
+    sid     = "ReadFirehoseTags"
+    effect  = "Allow"
+    actions = ["firehose:ListTagsForDeliveryStream"]
+    resources = [
+      "arn:aws:firehose:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:deliverystream/${data.terraform_remote_state.realtime.outputs.firehose_delivery_stream_name}",
+    ]
+  }
 }
 
 resource "aws_iam_role_policy" "github_actions_runtime_deploy" {
