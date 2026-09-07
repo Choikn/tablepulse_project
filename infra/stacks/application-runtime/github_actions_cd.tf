@@ -229,6 +229,13 @@ data "aws_iam_policy_document" "github_actions_runtime_deploy" {
   }
 
   statement {
+    sid       = "ReadRealtimeStreamConsumer"
+    effect    = "Allow"
+    actions   = ["kinesis:DescribeStreamConsumer"]
+    resources = local.flink_events_efo_consumer_arn != null ? [local.flink_events_efo_consumer_arn] : []
+  }
+
+  statement {
     sid       = "ReadRealtimeFirehose"
     effect    = "Allow"
     actions   = ["firehose:DescribeDeliveryStream"]

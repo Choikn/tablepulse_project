@@ -93,241 +93,6 @@ jobs:
                         - 'infra/modules/streaming/**'
 
     # ---------------------------------------------------------------------------
-    # Application runtime
-    # ---------------------------------------------------------------------------
-    deploy-application-runtime:
-        name: Build images and deploy application runtime
-        needs: changes
-
-        if: >
-            github.event_name == 'workflow_dispatch' ||
-            needs.changes.outputs.backend == 'true' ||
-            needs.changes.outputs.generator == 'true' ||
-            needs.changes.outputs.application_runtime == 'true'
-
-        runs-on: ubuntu-latest
-
-        steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-            - name: Validate deployment configuration
-              shell: bash
-              run: |
-                  for name in \
-                    AWS_CD_ROLE_ARN \
-                    AWS_RUNTIME_DEPLOY_ROLE_ARN \
-                    ECR_BACKEND_REPOSITORY \
-                    ECR_GENERATOR_REPOSITORY
-                  do
-                    if [ -z "${!name}" ]; then
-                      echo "Missing deployment configuration: $name" >&2
-                      exit 1
-                    fi
-                  done
-
-            # -----------------------------------------------------------------------
-            # Build immutable runtime images only when application code changed.
-            # -----------------------------------------------------------------------
-            - name: Configure AWS credentials for image publishing
-              if: >
-                  github.event_name == 'workflow_dispatch' ||
-                  needs.changes.outputs.backend == 'true' ||
-                  needs.changes.outputs.generator == 'true'
-              uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
-              with:
-                  role-to-assume: ${{ env.AWS_CD_ROLE_ARN }}
-                  aws-region: ${{ env.AWS_REGION }}
-
-            - name: Authenticate Docker with Amazon ECR
-              id: ecr
-              if: >
-                  github.event_name == 'workflow_dispatch' ||
-                  needs.changes.outputs.backend == 'true' ||
-                  needs.changes.outputs.generator == 'true'
-              shell: bash
-              run: |
-                  account_id="$(
-                    aws sts get-caller-identity \
-                      --query Account \
-                      --output text
-                  )"
-
-                  registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-
-                  aws ecr get-login-password --region "$AWS_REGION" |
-                    docker login \
-                      --username AWS \
-                      --password-stdin \
-                      "$registry"
-
-                  echo "registry=$registry" >> "$GITHUB_OUTPUT"
-
-            - name: Build and push backend runtime image
-              id: backend
-              if: >
-                  github.event_name == 'workflow_dispatch' ||
-                  needs.changes.outputs.backend == 'true' ||
-                  needs.changes.outputs.generator == 'true'
-              env:
-                  REGISTRY: ${{ steps.ecr.outputs.registry }}
-                  REPOSITORY: ${{ env.ECR_BACKEND_REPOSITORY }}
-              shell: bash
-              run: |
-                  image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
-
-                  docker build \
-                    --file backend/Dockerfile \
-                    --tag "$image" \
-                    .
-
-                  docker push "$image"
-
-                  echo "image=$image" >> "$GITHUB_OUTPUT"
-
-            - name: Build and push generator runtime image
-              id: generator
-              if: >
-                  github.event_name == 'workflow_dispatch' ||
-                  needs.changes.outputs.backend == 'true' ||
-                  needs.changes.outputs.generator == 'true'
-              env:
-                  REGISTRY: ${{ steps.ecr.outputs.registry }}
-                  REPOSITORY: ${{ env.ECR_GENERATOR_REPOSITORY }}
-              shell: bash
-              run: |
-                  image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
-
-                  docker build \
-                    --file generator/Dockerfile \
-                    --tag "$image" \
-                    .
-
-                  docker push "$image"
-
-                  echo "image=$image" >> "$GITHUB_OUTPUT"
-
-            # -----------------------------------------------------------------------
-            # Record immutable image tags in Terraform.
-            #
-            # [skip ci] is important because application-runtime/** itself now
-            # triggers this workflow.
-            # -----------------------------------------------------------------------
-            - name: Record deployed image tags in Terraform configuration
-              if: >
-                  github.event_name == 'workflow_dispatch' ||
-                  needs.changes.outputs.backend == 'true' ||
-                  needs.changes.outputs.generator == 'true'
-              env:
-                  BACKEND_TAG: sha-${{ github.sha }}
-                  GENERATOR_TAG: sha-${{ github.sha }}
-              shell: bash
-              run: |
-                  tfvars="infra/stacks/application-runtime/terraform.tfvars"
-
-                  sed -i -E \
-                    "s|^(backend_image_tag[[:space:]]*=[[:space:]]*).*$|\\1\"${BACKEND_TAG}\"|" \
-                    "$tfvars"
-
-                  sed -i -E \
-                    "s|^(generator_image_tag[[:space:]]*=[[:space:]]*).*$|\\1\"${GENERATOR_TAG}\"|" \
-                    "$tfvars"
-
-                  if git diff --quiet -- "$tfvars"; then
-                    echo "Image tags already match Terraform configuration."
-                    exit 0
-                  fi
-
-                  git config user.name "github-actions[bot]"
-                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-                  git add "$tfvars"
-
-                  git commit \
-                    -m "chore(deploy): record runtime images for ${GITHUB_SHA} [skip ci]"
-
-                  git push origin "HEAD:${GITHUB_REF_NAME}"
-
-            # -----------------------------------------------------------------------
-            # Full application-runtime Terraform deployment.
-            #
-            # No -target.
-            # No -refresh=false.
-            # -----------------------------------------------------------------------
-            - name: Configure application runtime deployment credentials
-              uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
-              with:
-                  role-to-assume: ${{ env.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
-                  aws-region: ${{ env.AWS_REGION }}
-
-            - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
-              with:
-                  terraform_version: "1.11.0"
-                  terraform_wrapper: false
-
-            - name: Initialise application runtime Terraform
-              working-directory: infra/stacks/application-runtime
-              run: |
-                  terraform init \
-                    -input=false \
-                    -lockfile=readonly
-
-            - name: Plan application runtime
-              working-directory: infra/stacks/application-runtime
-              shell: bash
-              run: |
-                  terraform plan \
-                    -input=false \
-                    -no-color \
-                    -out=tfplan
-
-                  terraform show \
-                    -no-color \
-                    tfplan
-
-                  pure_delete_count="$(
-                    terraform show -json tfplan |
-                      jq '[
-                        .resource_changes[]?
-                        | select(.change.actions == ["delete"])
-                      ] | length'
-                  )"
-
-                  if [ "$pure_delete_count" -ne 0 ]; then
-                    echo \
-                      "Refusing application-runtime deployment containing ${pure_delete_count} pure delete action(s)." \
-                      >&2
-                    exit 1
-                  fi
-
-            - name: Apply application runtime
-              working-directory: infra/stacks/application-runtime
-              run: |
-                  terraform apply \
-                    -input=false \
-                    -auto-approve \
-                    tfplan
-
-            - name: Publish application runtime deployment summary
-              shell: bash
-              run: |
-                  {
-                    echo "## Application runtime deployment"
-                    echo
-
-                    if [ -n "${{ steps.backend.outputs.image }}" ]; then
-                      echo "- Backend / Outbox Worker: \`${{ steps.backend.outputs.image }}\`"
-                    fi
-
-                    if [ -n "${{ steps.generator.outputs.image }}" ]; then
-                      echo "- Generator / Realtime Producer: \`${{ steps.generator.outputs.image }}\`"
-                    fi
-
-                    echo "- Full application-runtime Terraform plan/apply completed."
-                    echo "- Terraform refresh enabled."
-                    echo "- Targeted apply not used."
-                  } >> "$GITHUB_STEP_SUMMARY"
-
-    # ---------------------------------------------------------------------------
     # Managed Flink
     # ---------------------------------------------------------------------------
     deploy-flink:
@@ -654,4 +419,248 @@ jobs:
                     echo "- Stateful topology compatibility: PASS"
                     echo "- Full realtime Terraform plan/apply completed."
                     echo "- Managed Flink verified as RUNNING."
+                  } >> "$GITHUB_STEP_SUMMARY"
+
+    # ---------------------------------------------------------------------------
+    # Application runtime
+    # ---------------------------------------------------------------------------
+    deploy-application-runtime:
+        name: Build images and deploy application runtime
+        needs:
+            - changes
+            - deploy-flink
+
+        if: >
+            always() &&
+            (
+            needs.deploy-flink.result == 'success' ||
+            needs.deploy-flink.result == 'skipped'
+            ) &&
+            (
+            github.event_name == 'workflow_dispatch' ||
+            needs.changes.outputs.backend == 'true' ||
+            needs.changes.outputs.generator == 'true' ||
+            needs.changes.outputs.application_runtime == 'true'
+            )
+
+        runs-on: ubuntu-latest
+
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+            - name: Validate deployment configuration
+              shell: bash
+              run: |
+                  for name in \
+                    AWS_CD_ROLE_ARN \
+                    AWS_RUNTIME_DEPLOY_ROLE_ARN \
+                    ECR_BACKEND_REPOSITORY \
+                    ECR_GENERATOR_REPOSITORY
+                  do
+                    if [ -z "${!name}" ]; then
+                      echo "Missing deployment configuration: $name" >&2
+                      exit 1
+                    fi
+                  done
+
+            # -----------------------------------------------------------------------
+            # Build immutable runtime images only when application code changed.
+            # -----------------------------------------------------------------------
+            - name: Configure AWS credentials for image publishing
+              if: >
+                  github.event_name == 'workflow_dispatch' ||
+                  needs.changes.outputs.backend == 'true' ||
+                  needs.changes.outputs.generator == 'true'
+              uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
+              with:
+                  role-to-assume: ${{ env.AWS_CD_ROLE_ARN }}
+                  aws-region: ${{ env.AWS_REGION }}
+
+            - name: Authenticate Docker with Amazon ECR
+              id: ecr
+              if: >
+                  github.event_name == 'workflow_dispatch' ||
+                  needs.changes.outputs.backend == 'true' ||
+                  needs.changes.outputs.generator == 'true'
+              shell: bash
+              run: |
+                  account_id="$(
+                    aws sts get-caller-identity \
+                      --query Account \
+                      --output text
+                  )"
+
+                  registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+                  aws ecr get-login-password --region "$AWS_REGION" |
+                    docker login \
+                      --username AWS \
+                      --password-stdin \
+                      "$registry"
+
+                  echo "registry=$registry" >> "$GITHUB_OUTPUT"
+
+            - name: Build and push backend runtime image
+              id: backend
+              if: >
+                  github.event_name == 'workflow_dispatch' ||
+                  needs.changes.outputs.backend == 'true' ||
+                  needs.changes.outputs.generator == 'true'
+              env:
+                  REGISTRY: ${{ steps.ecr.outputs.registry }}
+                  REPOSITORY: ${{ env.ECR_BACKEND_REPOSITORY }}
+              shell: bash
+              run: |
+                  image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
+
+                  docker build \
+                    --file backend/Dockerfile \
+                    --tag "$image" \
+                    .
+
+                  docker push "$image"
+
+                  echo "image=$image" >> "$GITHUB_OUTPUT"
+
+            - name: Build and push generator runtime image
+              id: generator
+              if: >
+                  github.event_name == 'workflow_dispatch' ||
+                  needs.changes.outputs.backend == 'true' ||
+                  needs.changes.outputs.generator == 'true'
+              env:
+                  REGISTRY: ${{ steps.ecr.outputs.registry }}
+                  REPOSITORY: ${{ env.ECR_GENERATOR_REPOSITORY }}
+              shell: bash
+              run: |
+                  image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
+
+                  docker build \
+                    --file generator/Dockerfile \
+                    --tag "$image" \
+                    .
+
+                  docker push "$image"
+
+                  echo "image=$image" >> "$GITHUB_OUTPUT"
+
+            # -----------------------------------------------------------------------
+            # Record immutable image tags in Terraform.
+            #
+            # [skip ci] is important because application-runtime/** itself now
+            # triggers this workflow.
+            # -----------------------------------------------------------------------
+            - name: Record deployed image tags in Terraform configuration
+              if: >
+                  github.event_name == 'workflow_dispatch' ||
+                  needs.changes.outputs.backend == 'true' ||
+                  needs.changes.outputs.generator == 'true'
+              env:
+                  BACKEND_TAG: sha-${{ github.sha }}
+                  GENERATOR_TAG: sha-${{ github.sha }}
+              shell: bash
+              run: |
+                  tfvars="infra/stacks/application-runtime/terraform.tfvars"
+
+                  sed -i -E \
+                    "s|^(backend_image_tag[[:space:]]*=[[:space:]]*).*$|\\1\"${BACKEND_TAG}\"|" \
+                    "$tfvars"
+
+                  sed -i -E \
+                    "s|^(generator_image_tag[[:space:]]*=[[:space:]]*).*$|\\1\"${GENERATOR_TAG}\"|" \
+                    "$tfvars"
+
+                  if git diff --quiet -- "$tfvars"; then
+                    echo "Image tags already match Terraform configuration."
+                    exit 0
+                  fi
+
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+                  git add "$tfvars"
+
+                  git commit \
+                    -m "chore(deploy): record runtime images for ${GITHUB_SHA} [skip ci]"
+
+                  git push origin "HEAD:${GITHUB_REF_NAME}"
+
+            # -----------------------------------------------------------------------
+            # Full application-runtime Terraform deployment.
+            #
+            # No -target.
+            # No -refresh=false.
+            # -----------------------------------------------------------------------
+            - name: Configure application runtime deployment credentials
+              uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
+              with:
+                  role-to-assume: ${{ env.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
+                  aws-region: ${{ env.AWS_REGION }}
+
+            - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+              with:
+                  terraform_version: "1.11.0"
+                  terraform_wrapper: false
+
+            - name: Initialise application runtime Terraform
+              working-directory: infra/stacks/application-runtime
+              run: |
+                  terraform init \
+                    -input=false \
+                    -lockfile=readonly
+
+            - name: Plan application runtime
+              working-directory: infra/stacks/application-runtime
+              shell: bash
+              run: |
+                  terraform plan \
+                    -input=false \
+                    -no-color \
+                    -out=tfplan
+
+                  terraform show \
+                    -no-color \
+                    tfplan
+
+                  pure_delete_count="$(
+                    terraform show -json tfplan |
+                      jq '[
+                        .resource_changes[]?
+                        | select(.change.actions == ["delete"])
+                      ] | length'
+                  )"
+
+                  if [ "$pure_delete_count" -ne 0 ]; then
+                    echo \
+                      "Refusing application-runtime deployment containing ${pure_delete_count} pure delete action(s)." \
+                      >&2
+                    exit 1
+                  fi
+
+            - name: Apply application runtime
+              working-directory: infra/stacks/application-runtime
+              run: |
+                  terraform apply \
+                    -input=false \
+                    -auto-approve \
+                    tfplan
+
+            - name: Publish application runtime deployment summary
+              shell: bash
+              run: |
+                  {
+                    echo "## Application runtime deployment"
+                    echo
+
+                    if [ -n "${{ steps.backend.outputs.image }}" ]; then
+                      echo "- Backend / Outbox Worker: \`${{ steps.backend.outputs.image }}\`"
+                    fi
+
+                    if [ -n "${{ steps.generator.outputs.image }}" ]; then
+                      echo "- Generator / Realtime Producer: \`${{ steps.generator.outputs.image }}\`"
+                    fi
+
+                    echo "- Full application-runtime Terraform plan/apply completed."
+                    echo "- Terraform refresh enabled."
+                    echo "- Targeted apply not used."
                   } >> "$GITHUB_STEP_SUMMARY"

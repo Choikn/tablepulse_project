@@ -52,6 +52,10 @@ locals {
     ManagedBy   = "Terraform"
     Stack       = "application-runtime"
   }
+  flink_events_efo_consumer_arn = try(
+    data.terraform_remote_state.realtime.outputs.flink_events_efo_consumer_arn,
+    null
+  )
 }
 
 module "database" {
