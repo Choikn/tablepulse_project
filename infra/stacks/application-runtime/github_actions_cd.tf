@@ -316,9 +316,9 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
   }
 
   statement {
-    sid       = "ReadMetricAlarms"
-    effect    = "Allow"
-    actions   = [
+    sid    = "ReadMetricAlarms"
+    effect = "Allow"
+    actions = [
       "cloudwatch:DescribeAlarms",
       "cloudwatch:ListTagsForResource",
     ]
