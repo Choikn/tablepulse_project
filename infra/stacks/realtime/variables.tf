@@ -31,3 +31,21 @@ variable "flink_app_bundle_s3_key" {
   type        = string
   default     = "system/flink/artifacts/app.zip"
 }
+
+variable "flink_application_restore_type" {
+  description = "Managed Flink restore strategy"
+  type        = string
+  default     = "RESTORE_FROM_LATEST_SNAPSHOT"
+}
+
+variable "flink_application_snapshot_name" {
+  description = "Optional snapshot name for custom Managed Flink restore"
+  type        = string
+  default     = null
+}
+
+variable "flink_allow_non_restored_state" {
+  description = "Allow state loss during restore; must remain false for TRE-48"
+  type        = bool
+  default     = false
+}

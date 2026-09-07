@@ -28,5 +28,8 @@ module "realtime" {
   lake_bucket_arn  = module.storage.lake_bucket_arn
   lake_bucket_name = module.storage.lake_bucket_name
 
-  app_bundle_s3_key = var.flink_app_bundle_s3_key
+  app_bundle_s3_key               = var.flink_app_bundle_s3_key
+  flink_application_restore_type  = var.flink_application_restore_type
+  flink_application_snapshot_name = var.flink_application_snapshot_name
+  flink_allow_non_restored_state  = var.flink_allow_non_restored_state
 }

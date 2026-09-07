@@ -45,6 +45,24 @@ variable "app_bundle_s3_key" {
   default     = "system/flink/artifacts/app.zip"
 }
 
+variable "flink_application_restore_type" {
+  description = "Managed Flink restore strategy used during application updates"
+  type        = string
+  default     = "RESTORE_FROM_LATEST_SNAPSHOT"
+}
+
+variable "flink_application_snapshot_name" {
+  description = "Optional Managed Flink snapshot name for custom restore"
+  type        = string
+  default     = null
+}
+
+variable "flink_allow_non_restored_state" {
+  description = "Whether Flink may discard state during restore; TRE-48 keeps this false"
+  type        = bool
+  default     = false
+}
+
 variable "flink_runtime_environment" {
   description = "Managed Flink 런타임 버전"
   type        = string

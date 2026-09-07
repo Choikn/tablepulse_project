@@ -267,6 +267,9 @@ jobs:
         run: |
           terraform plan -input=false -no-color \
             -var="flink_app_bundle_s3_key=${FLINK_ARTIFACT_KEY}" \
+            -var="flink_application_restore_type=RESTORE_FROM_CUSTOM_SNAPSHOT" \
+            -var="flink_application_snapshot_name=UPDATEAPPLICATION-tablepulse-realtime-1788710701011" \
+            -var="flink_allow_non_restored_state=false" \
             -out=full.tfplan
           terraform show -no-color full.tfplan
 
@@ -300,6 +303,9 @@ jobs:
             terraform plan -input=false -no-color \
               -target=module.realtime.aws_kinesisanalyticsv2_application.realtime \
               -var="flink_app_bundle_s3_key=${FLINK_ARTIFACT_KEY}" \
+              -var="flink_application_restore_type=RESTORE_FROM_CUSTOM_SNAPSHOT" \
+              -var="flink_application_snapshot_name=UPDATEAPPLICATION-tablepulse-realtime-1788710701011" \
+              -var="flink_allow_non_restored_state=false" \
               -out=tfplan
           else
             mv full.tfplan tfplan

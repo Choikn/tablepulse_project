@@ -236,9 +236,13 @@ data "aws_iam_policy_document" "github_actions_runtime_deploy" {
   }
 
   statement {
-    sid       = "ReadFlinkRole"
-    effect    = "Allow"
-    actions   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies"]
+    sid    = "ReadFlinkRole"
+    effect = "Allow"
+    actions = [
+      "iam:GetRole",
+      "iam:GetRolePolicy",
+      "iam:ListRolePolicies",
+    ]
     resources = [data.aws_iam_role.realtime_flink.arn]
   }
 
@@ -251,10 +255,63 @@ data "aws_iam_policy_document" "github_actions_runtime_deploy" {
   }
 }
 
+data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
+  statement {
+    sid     = "ReadRealtimeStreamTags"
+    effect  = "Allow"
+    actions = ["kinesis:ListTagsForStream"]
+    resources = [
+      data.terraform_remote_state.realtime.outputs.kinesis_stream_arn,
+      data.terraform_remote_state.realtime.outputs.settlement_stream_arn,
+    ]
+  }
+
+  statement {
+    sid       = "ReadRealtimeTableBackups"
+    effect    = "Allow"
+    actions   = ["dynamodb:DescribeContinuousBackups"]
+    resources = [data.terraform_remote_state.realtime.outputs.realtime_table_arn]
+  }
+
+  statement {
+    sid       = "ReadFlinkRoleAttachments"
+    effect    = "Allow"
+    actions   = ["iam:ListAttachedRolePolicies"]
+    resources = [data.aws_iam_role.realtime_flink.arn]
+  }
+
+  statement {
+    sid     = "ReadRealtimeLogTags"
+    effect  = "Allow"
+    actions = ["logs:ListTagsForResource"]
+    resources = [
+      "arn:aws:logs:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:log-group:/aws/kinesis-analytics/${var.project_name}-realtime",
+      "arn:aws:logs:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:log-group:/aws/kinesisfirehose/${var.project_name}-bronze",
+    ]
+  }
+
+  statement {
+    sid    = "ReadLakeConfiguration"
+    effect = "Allow"
+    actions = [
+      "s3:GetBucketVersioning",
+      "s3:GetEncryptionConfiguration",
+      "s3:GetBucketPublicAccessBlock",
+    ]
+    resources = [data.terraform_remote_state.realtime.outputs.lake_bucket_arn]
+  }
+}
+
 resource "aws_iam_role_policy" "github_actions_runtime_deploy" {
   name   = "${var.project_name}-${var.environment}-github-actions-runtime-deploy"
   role   = aws_iam_role.github_actions_runtime_deploy.id
   policy = data.aws_iam_policy_document.github_actions_runtime_deploy.json
+}
+
+resource "aws_iam_role_policy" "github_actions_runtime_refresh_read" {
+  name   = "${var.project_name}-${var.environment}-github-actions-runtime-refresh-read"
+  role   = aws_iam_role.github_actions_runtime_deploy.id
+  policy = data.aws_iam_policy_document.github_actions_runtime_refresh_read.json
 }
 
 resource "github_actions_variable" "aws_cd_role_arn" {

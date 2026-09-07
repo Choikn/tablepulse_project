@@ -208,6 +208,17 @@ resource "aws_kinesisanalyticsv2_application" "realtime" {
       snapshots_enabled = true
     }
 
+    run_configuration {
+      application_restore_configuration {
+        application_restore_type = var.flink_application_restore_type
+        snapshot_name            = var.flink_application_snapshot_name
+      }
+
+      flink_run_configuration {
+        allow_non_restored_state = var.flink_allow_non_restored_state
+      }
+    }
+
     flink_application_configuration {
       checkpoint_configuration {
         configuration_type            = "CUSTOM"
