@@ -165,3 +165,15 @@ module "batch" {
   silver_batch_schedule_expression = var.silver_batch_schedule_expression
   silver_batch_schedule_timezone   = var.silver_batch_schedule_timezone
 }
+
+# TRE-32: Alarm은 batch/compute 리소스가 실제로 만들어진 뒤에야 참조할
+# ARN/이름이 존재하므로 module.compute/module.batch 다음에 둔다.
+module "observability" {
+  source = "../../modules/observability"
+
+  project_name                         = var.project_name
+  environment                          = var.environment
+  silver_etl_lambda_function_name      = module.compute.silver_etl_function_name
+  silver_batch_state_machine_arn       = module.batch.state_machine_arn
+  historical_rebuild_state_machine_arn = module.batch.historical_rebuild_state_machine_arn
+}

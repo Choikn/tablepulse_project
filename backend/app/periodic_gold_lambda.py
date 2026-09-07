@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import boto3
+from backend.app import ops_log
 from backend.scripts.run_periodic_gold import run_periodic_gold
 from botocore.exceptions import ClientError
 
@@ -70,6 +71,58 @@ def _resolve_latest_reference_snapshot(s3, bucket: str) -> str:
 
 
 def handler(event: dict | None, context) -> dict[str, object]:
+    """TRE-32: log exactly one ops_processing_run row per invocation, then
+    dispatch to the real Periodic Gold run.
+
+    ``processing_run_id`` is derived the same way
+    ``_run_periodic_gold_invocation`` derives it -- purely from
+    ``context.aws_request_id`` -- and computed here up front, so a row can
+    still be logged even when input validation fails before the real run
+    (and its own copy of processing_run_id) ever gets created.
+    """
+    started_at = ops_log.utc_now_text()
+    request_id = getattr(context, "aws_request_id", None) or "unknown"
+    processing_run_id = f"tre31-periodic-{request_id}"
+    safe_event = event if isinstance(event, dict) else {}
+    target_date = safe_event.get("target_date")
+    # TRE-32: the daily state machine passes this through so Gold's row can
+    # be joined back to the same execution as its preceding SilverETL row
+    # (Gold's own processing_run_id is independent of the execution and
+    # cannot be used for that join -- see infra/modules/batch/main.tf).
+    execution_id = safe_event.get("execution_id")
+    bucket = os.environ.get("LAKE_BUCKET_NAME")
+
+    try:
+        result = _run_periodic_gold_invocation(event, context)
+    except Exception as exc:
+        ops_log.log_processing_run_event(
+            bucket,
+            processing_run_id=processing_run_id,
+            phase="gold",
+            status="FAILED",
+            started_at=started_at,
+            request_id=request_id,
+            target_date=target_date,
+            execution_id=execution_id,
+            error=repr(exc),
+        )
+        raise
+
+    ops_log.log_processing_run_event(
+        bucket,
+        processing_run_id=result.get("processing_run_id", processing_run_id),
+        phase="gold",
+        status="SUCCEEDED",
+        started_at=started_at,
+        request_id=request_id,
+        target_date=result.get("target_date", target_date),
+        execution_id=execution_id,
+        counts=result,
+    )
+    return result
+
+
+def _run_periodic_gold_invocation(event: dict | None, context) -> dict[str, object]:
     payload = event or {}
     target_date_text = payload.get("target_date")
     if not target_date_text:

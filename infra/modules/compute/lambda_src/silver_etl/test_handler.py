@@ -162,5 +162,100 @@ class CanonicalMappingTests(unittest.TestCase):
         self.assertEqual(rows["fact_receipt"][0]["purchase_order_sequence"], 2)
 
 
+
+class HandlerOpsLoggingTests(unittest.TestCase):
+    """TRE-32: handler() must log exactly one ops_processing_run row per
+    invocation regardless of success/failure, and must never let a logging
+    failure mask the real result. See ops_log.py's module docstring for why
+    this matters (a crash that skips logging defeats the point of the log)."""
+
+    def setUp(self) -> None:
+        self.original_log = handler.ops_log.log_processing_run_event
+        self.original_daily = handler._run_daily_batch
+        self.original_rebuild = handler._handle_rebuild
+        self.logged: list[tuple[str, dict]] = []
+        handler.ops_log.log_processing_run_event = (
+            lambda bucket, **kwargs: self.logged.append((bucket, kwargs))
+        )
+
+    def tearDown(self) -> None:
+        handler.ops_log.log_processing_run_event = self.original_log
+        handler._run_daily_batch = self.original_daily
+        handler._handle_rebuild = self.original_rebuild
+
+    def test_daily_success_logs_succeeded_with_result_fields(self) -> None:
+        handler._run_daily_batch = lambda event, context: {
+            "input_mode": "realtime_date",
+            "target_date": "2026-09-06",
+            "historical_run_id": None,
+            "processing_run_id": "run-xyz",
+            "read_counts": {"order_created": 2},
+            "written": {"fact_order": {"rows_inserted": 2}},
+        }
+
+        result = handler.handler({"target_date": "2026-09-06"}, _Context())
+
+        self.assertEqual(result["processing_run_id"], "run-xyz")
+        self.assertEqual(len(self.logged), 1)
+        bucket, kwargs = self.logged[0]
+        self.assertEqual(kwargs["phase"], "daily")
+        self.assertEqual(kwargs["status"], "SUCCEEDED")
+        self.assertEqual(kwargs["processing_run_id"], "run-xyz")
+        self.assertEqual(kwargs["request_id"], "lambda-request-id")
+        self.assertEqual(kwargs["counts"]["read_counts"], {"order_created": 2})
+
+    def test_daily_failure_still_logs_failed_and_reraises(self) -> None:
+        def _boom(event, context):
+            raise ValueError("glue metadata pointer is gone")
+
+        handler._run_daily_batch = _boom
+
+        with self.assertRaisesRegex(ValueError, "glue metadata pointer"):
+            handler.handler({"processing_run_id": "run-boom"}, _Context())
+
+        self.assertEqual(len(self.logged), 1)
+        _, kwargs = self.logged[0]
+        self.assertEqual(kwargs["phase"], "daily")
+        self.assertEqual(kwargs["status"], "FAILED")
+        self.assertEqual(kwargs["processing_run_id"], "run-boom")
+        self.assertIn("glue metadata pointer", kwargs["error"])
+
+    def test_rebuild_phase_routes_and_logs_with_phase_name(self) -> None:
+        def _fake_rebuild(event, context):
+            self.assertEqual(event["operation"], "publish_fact_order")
+            return {"processing_run_id": "rebuild-42", "status": "PUBLISHING"}
+
+        handler._handle_rebuild = _fake_rebuild
+
+        result = handler.handler(
+            {"operation": "publish_fact_order", "request": {"processing_run_id": "rebuild-42"}},
+            _Context(),
+        )
+
+        self.assertEqual(result["status"], "PUBLISHING")
+        self.assertEqual(len(self.logged), 1)
+        _, kwargs = self.logged[0]
+        self.assertEqual(kwargs["phase"], "publish_fact_order")
+        self.assertEqual(kwargs["status"], "SUCCEEDED")
+        self.assertEqual(kwargs["processing_run_id"], "rebuild-42")
+
+    def test_malformed_event_still_logs_via_request_id_fallback(self) -> None:
+        def _boom(event, context):
+            raise TypeError("bad input")
+
+        handler._run_daily_batch = _boom
+
+        with self.assertRaises(TypeError):
+            handler.handler("not-even-a-dict", _Context())
+
+        self.assertEqual(len(self.logged), 1)
+        _, kwargs = self.logged[0]
+        # No processing_run_id could be recovered from a non-dict event, so
+        # this must fall back to the Lambda request id rather than crashing
+        # ops logging itself and losing the failure record entirely.
+        self.assertEqual(kwargs["processing_run_id"], "lambda-request-id")
+        self.assertEqual(kwargs["status"], "FAILED")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
