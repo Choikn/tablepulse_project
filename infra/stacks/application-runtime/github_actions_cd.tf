@@ -209,9 +209,12 @@ data "aws_iam_policy_document" "github_actions_runtime_deploy" {
   }
 
   statement {
-    sid       = "ReadRealtimeTable"
-    effect    = "Allow"
-    actions   = ["dynamodb:DescribeTable"]
+    sid    = "ReadRealtimeTable"
+    effect = "Allow"
+    actions = [
+      "dynamodb:DescribeTable",
+      "dynamodb:DescribeContinuousBackups",
+    ]
     resources = [data.terraform_remote_state.realtime.outputs.realtime_table_arn]
   }
 
@@ -221,6 +224,7 @@ data "aws_iam_policy_document" "github_actions_runtime_deploy" {
     actions = [
       "kinesis:DescribeStream",
       "kinesis:DescribeStreamSummary",
+      "kinesis:ListTagsForStream",
     ]
     resources = [
       data.terraform_remote_state.realtime.outputs.kinesis_stream_arn,
@@ -236,18 +240,40 @@ data "aws_iam_policy_document" "github_actions_runtime_deploy" {
   }
 
   statement {
-    sid       = "ReadFlinkRole"
-    effect    = "Allow"
-    actions   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies"]
+    sid    = "ReadFlinkRole"
+    effect = "Allow"
+    actions = [
+      "iam:GetRole",
+      "iam:GetRolePolicy",
+      "iam:ListRolePolicies",
+      "iam:ListAttachedRolePolicies",
+    ]
     resources = [data.aws_iam_role.realtime_flink.arn]
+  }
+
+  statement {
+    sid    = "ReadRealtimeLakeConfiguration"
+    effect = "Allow"
+    actions = [
+      "s3:GetBucketVersioning",
+      "s3:GetEncryptionConfiguration",
+      "s3:GetBucketPublicAccessBlock",
+    ]
+    resources = [data.terraform_remote_state.realtime.outputs.lake_bucket_arn]
   }
 
   # CloudWatch DescribeLogGroups is not resource-scoped by the AWS API.
   statement {
-    sid       = "ReadRealtimeLogs"
-    effect    = "Allow"
-    actions   = ["logs:DescribeLogGroups"]
-    resources = ["*"]
+    sid    = "ReadRealtimeLogs"
+    effect = "Allow"
+    actions = [
+      "logs:DescribeLogGroups",
+      "logs:ListTagsForResource",
+    ]
+    resources = [
+      "arn:aws:logs:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:log-group:/aws/kinesis-analytics/${var.project_name}-realtime",
+      "arn:aws:logs:${var.aws_region}:${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:log-group:/aws/kinesisfirehose/${var.project_name}-bronze",
+    ]
   }
 }
 
