@@ -317,6 +317,14 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
       "s3:GetBucketWebsite",
       "s3:GetAccelerateConfiguration",
       "s3:GetBucketRequestPayment",
+      "s3:GetBucketLogging",
+      "s3:GetBucketLocation",
+      "s3:GetBucketNotification",
+      "s3:GetBucketOwnershipControls",
+      "s3:GetBucketObjectLockConfiguration",
+      "s3:GetBucketTagging",
+      "s3:GetBucketLifecycleConfiguration",
+      "s3:GetBucketReplication",
       "s3:ListBucket",
     ]
     resources = [data.terraform_remote_state.realtime.outputs.lake_bucket_arn]
