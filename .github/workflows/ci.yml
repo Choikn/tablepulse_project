@@ -213,3 +213,5 @@ jobs:
               if: steps.gate.outputs.run == 'true'
               working-directory: infra/stacks/${{ matrix.stack }}
               run: terraform plan -input=false -no-color
+
+              

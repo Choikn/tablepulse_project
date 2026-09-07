@@ -64,7 +64,7 @@ def _verified_legacy_baseline() -> dict[str, object]:
     current = contract_dict()
     return {
         "identity_mode": "legacy-auto-generated",
-        "restore_compatibility": {"legacy_to_explicit_uid": "VERIFIED"},
+        "restore_compatibility": {"legacy_to_legacy": "VERIFIED"},
         "operators": [
             {
                 "logical_name": item["logical_name"],
@@ -76,12 +76,11 @@ def _verified_legacy_baseline() -> dict[str, object]:
     }
 
 
-def test_verified_legacy_restore_allows_explicit_uid_topology() -> None:
+def test_verified_legacy_restore_allows_legacy_compatible_topology() -> None:
     findings = classify(_verified_legacy_baseline(), contract_dict())
     assert deployment_allowed(findings)
     assert all(
-        item["reason"] == "legacy-to-explicit UID restore verified"
-        for item in findings
+        item["reason"] == "legacy topology identity preserved" for item in findings
     )
 
 

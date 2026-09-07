@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from typing import Annotated
 
 from backend.app.postgres_mutation_service import PostgresOperationalMutationService
 from backend.app.schemas import (
     CreateOrderRequest,
+    DemoPurchaseOrderRequest,
+    DemoPurchaseOrderResponse,
     ErrorResponse,
     InventoryItemResponse,
     InventoryResponse,
@@ -26,7 +29,7 @@ from backend.app.schemas import (
     RealtimeSupplierResponse,
     ReceiptResponse,
 )
-from backend.app.service import OperationalStateService
+from backend.app.service import OperationalApiError, OperationalStateService
 from fastapi import APIRouter, Header
 
 
@@ -179,6 +182,55 @@ def create_router(
                     received_at=item.received_at,
                 )
                 for item in service.purchase_orders_for(store_id)
+            ],
+        )
+
+    @router.post(
+        "/internal/demo/stores/{store_id}/purchase-orders",
+        response_model=DemoPurchaseOrderResponse,
+        responses={**errors, 403: {"model": ErrorResponse}},
+        status_code=201,
+        summary="Create dev/demo replenishment purchase orders",
+    )
+    def create_demo_purchase_orders(
+        store_id: str, request: DemoPurchaseOrderRequest
+    ) -> DemoPurchaseOrderResponse:
+        demo_enabled = os.getenv("DEMO_OPERATIONS_ENABLED", "false").lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        environment = os.getenv("ENVIRONMENT", "").lower()
+        if not demo_enabled or environment not in {"dev", "development", "demo"}:
+            raise OperationalApiError(
+                403,
+                "DEMO_OPERATIONS_DISABLED",
+                "demo operations are disabled",
+            )
+        if not isinstance(service, PostgresOperationalMutationService):
+            raise OperationalApiError(
+                503, "DEMO_OPERATIONS_UNAVAILABLE", "demo operations require postgres"
+            )
+        purchase_orders = service.create_demo_purchase_orders(
+            store_id,
+            tuple((item.ingredient_id, item.quantity) for item in request.items),
+            demo_run_id=request.demo_run_id,
+        )
+        return DemoPurchaseOrderResponse(
+            demo_run_id=request.demo_run_id,
+            purchase_orders=[
+                PurchaseOrderResponse(
+                    purchase_order_id=item.purchase_order_id,
+                    supplier_id=item.supplier_id,
+                    ingredient_id=item.ingredient_id,
+                    ordered_quantity=str(item.ordered_quantity),
+                    unit=item.unit,
+                    ordered_at=item.ordered_at,
+                    expected_at=item.expected_at,
+                    status=item.status,
+                    received_at=item.received_at,
+                )
+                for item in purchase_orders
             ],
         )
 

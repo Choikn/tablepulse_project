@@ -150,6 +150,10 @@ module "compute" {
   lake_lambda_policy_arn  = aws_iam_policy.batch_lake_execution.arn
   glue_database_name      = aws_glue_catalog_database.lake.name
   lake_bucket_name        = local.lake_bucket_name
+  realtime_table_arn      = data.terraform_remote_state.realtime.outputs.realtime_table_arn
+  realtime_table_name     = data.terraform_remote_state.realtime.outputs.realtime_table_name
+  settlement_stream_arn   = data.terraform_remote_state.realtime.outputs.settlement_stream_arn
+  settlement_stream_name  = data.terraform_remote_state.realtime.outputs.settlement_stream_name
   silver_etl_image_tag    = var.silver_etl_image_tag
   periodic_gold_image_tag = var.periodic_gold_image_tag
   athena_workgroup_name   = aws_athena_workgroup.batch.name

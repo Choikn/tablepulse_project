@@ -41,6 +41,35 @@ resource "aws_iam_role_policy_attachment" "basic_execution" {
   policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
 
+resource "aws_iam_role_policy" "gold_serving_materialization" {
+  name = "${var.project_name}-${var.environment}-gold-serving-materialization"
+  role = aws_iam_role.lambda_execution.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "MaterializeGoldServingRows"
+        Effect   = "Allow"
+        Action   = ["dynamodb:BatchWriteItem"]
+        Resource = var.realtime_table_arn
+      },
+      {
+        Sid      = "ReadInventorySettlementCursor"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = var.realtime_table_arn
+      },
+      {
+        Sid      = "PublishPeriodicSettlements"
+        Effect   = "Allow"
+        Action   = ["kinesis:PutRecord"]
+        Resource = var.settlement_stream_arn
+      }
+    ]
+  })
+}
+
 # ---------------------------------------------------------------------------
 # Silver ETL Lambda (컨테이너 이미지 - pyiceberg/pyarrow)
 # ---------------------------------------------------------------------------
@@ -101,6 +130,8 @@ resource "aws_lambda_function" "periodic_gold" {
       GLUE_DATABASE_NAME    = var.glue_database_name
       LAKE_BUCKET_NAME      = var.lake_bucket_name
       ATHENA_WORKGROUP_NAME = var.athena_workgroup_name
+      REALTIME_TABLE_NAME   = var.realtime_table_name
+      SETTLEMENT_STREAM_NAME = var.settlement_stream_name
     }
   }
 }

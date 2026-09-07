@@ -266,6 +266,14 @@ freshness 판정 같은 물리 세부사항은 Decision Core로 전달하지 않
 
 Reconciliation용 최근 Flink window metadata는 별도 logical item/key로 유지할 수 있으며 상세 기준은 `data-processing/04-realtime-processing.md`와 Linear TRE-29를 따른다.
 
+Periodic Gold의 Dashboard serving cache는 같은 테이블의 별도 namespace를
+사용한다. `GOLD#CURRENT` pointer와
+`BASELINE#INGREDIENT#<id>#DOW#<dow>#HOUR#<hour>` row는 선택된 Gold
+`processing_run_id`와 provenance를 보존하며, `BATCH#SALES#<date>`는 일일
+분석 표시용이다. 이 row들은 inventory `INGREDIENT#<id>` current state를
+덮어쓰지 않는다. Inventory authoritative checkpoint는 Settlement Kinesis를
+통해 Flink로 들어가며, Flink만 realtime inventory row를 갱신한다.
+
 ## 10. Settlement Stream
 
 Settlement는 S3 partition이 아니라 별도 Kinesis Stream으로 전달한다.

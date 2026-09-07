@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from serving import decision
+from serving import decision, dynamo
 
 NOW = datetime(2026, 9, 6, 9, 0, tzinfo=UTC)
 
@@ -125,3 +125,51 @@ def test_build_dashboard_sorts_and_shapes() -> None:
     assert dash["menus"][0]["menu_name"] == "토마토 파스타"
     assert dash["_meta"]["ingredients_settled"] == 1
     assert dash["_meta"]["ingredients_total"] == 2
+
+
+def test_gold_baseline_is_blended_and_provenance_is_exposed() -> None:
+    out = decision.compute_ingredient(
+        _inv(recent_consumption_quantity_1h=Decimal("100")),
+        REF,
+        NOW,
+        {
+            "baseline_rate": Decimal("300"),
+            "baseline_source": "AREA",
+            "baseline_updated_at": "2026-09-07T00:00:00+00:00",
+            "processing_run_id": "run-1",
+        },
+    )
+    assert out["consumption_rate_per_hour"] == 200.0
+    assert out["historical_baseline_rate"] == 300.0
+    assert out["baseline_source"] == "AREA"
+    assert out["forecast_method"] == "baseline_blend"
+
+
+def test_store_parser_keeps_only_current_gold_run() -> None:
+    parsed = dynamo.parse_store_items(
+        [
+            {
+                "dataset": {"S": "gold_serving_pointer"},
+                "processing_run_id": {"S": "run-2"},
+            },
+            {
+                "dataset": {"S": "gold_ingredient_baseline"},
+                "ingredient_id": {"S": "ING-001"},
+                "day_of_week": {"N": "7"},
+                "hour_of_day": {"N": "18"},
+                "baseline_rate": {"N": "225"},
+                "baseline_source": {"S": "STORE"},
+                "processing_run_id": {"S": "run-1"},
+            },
+            {
+                "dataset": {"S": "gold_ingredient_baseline"},
+                "ingredient_id": {"S": "ING-001"},
+                "day_of_week": {"N": "7"},
+                "hour_of_day": {"N": "18"},
+                "baseline_rate": {"N": "230"},
+                "baseline_source": {"S": "AREA"},
+                "processing_run_id": {"S": "run-2"},
+            },
+        ]
+    )
+    assert parsed["baselines"][("ING-001", 7, 18)]["baseline_rate"] == Decimal("230")

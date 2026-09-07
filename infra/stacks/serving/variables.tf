@@ -40,3 +40,9 @@ variable "ops_api_key" {
   default     = ""
   sensitive   = true
 }
+
+variable "decision_api_base_url" {
+  description = "Internal backend Decision API base URL"
+  type        = string
+  default     = ""
+}

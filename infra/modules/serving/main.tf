@@ -16,6 +16,8 @@ locals {
     ATHENA_WORKGROUP          = var.athena_workgroup_name
     ATHENA_OUTPUT_URI         = var.athena_query_results_uri
     GLUE_DATABASE             = var.glue_database_name
+    DECISION_API_BASE_URL     = var.decision_api_base_url
+    DECISION_API_TIMEOUT_SECONDS = tostring(var.decision_api_timeout_seconds)
   }
 
   ops_env = {
@@ -31,6 +33,35 @@ locals {
 
 data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
+
+resource "aws_security_group" "dashboard_vpc" {
+  count       = var.vpc_id != "" ? 1 : 0
+  name        = "${local.name_prefix}-dashboard-lambda"
+  description = "Dashboard Lambda egress to the internal backend ALB"
+  vpc_id      = var.vpc_id
+  egress {
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    security_groups = var.backend_alb_security_group_id != "" ? [var.backend_alb_security_group_id] : []
+  }
+  egress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+  tags = { Project = var.project_name, Environment = var.environment }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "backend_from_dashboard" {
+  count                        = var.vpc_id != "" && var.backend_alb_security_group_id != "" ? 1 : 0
+  security_group_id            = var.backend_alb_security_group_id
+  referenced_security_group_id = aws_security_group.dashboard_vpc[0].id
+  from_port                   = 80
+  to_port                     = 80
+  ip_protocol                 = "tcp"
+}
 
 ########################################
 # S3 — React 정적 사이트 버킷 (private, CloudFront OAC로만 접근)
@@ -88,6 +119,17 @@ resource "aws_iam_role_policy_attachment" "lambda_basic" {
 }
 
 data "aws_iam_policy_document" "lambda" {
+  statement {
+    sid    = "ManageVpcNetworkInterfaces"
+    effect = "Allow"
+    actions = [
+      "ec2:CreateNetworkInterface",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DeleteNetworkInterface",
+    ]
+    resources = ["*"]
+  }
+
   statement {
     sid       = "ReadRealtimeProjection"
     effect    = "Allow"
@@ -234,8 +276,16 @@ resource "aws_lambda_function" "dashboard" {
   handler          = "handler_dashboard.handler"
   filename         = data.archive_file.lambda.output_path
   source_code_hash = data.archive_file.lambda.output_base64sha256
-  timeout          = 15
+  timeout          = 30
   memory_size      = 256
+
+  dynamic "vpc_config" {
+    for_each = var.vpc_id != "" ? [1] : []
+    content {
+      subnet_ids         = var.private_subnet_ids
+      security_group_ids = [aws_security_group.dashboard_vpc[0].id]
+    }
+  }
 
   environment {
     variables = local.lambda_env

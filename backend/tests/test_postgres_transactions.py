@@ -109,6 +109,63 @@ def test_postgres_order_commits_inventory_movements_and_reorder(
     _assert_reconciled(postgres_session_factory)
 
 
+def test_demo_purchase_order_bootstrap_reuses_outbox_and_is_idempotent(
+    postgres_session_factory, settings, fixed_now, monkeypatch
+) -> None:
+    monkeypatch.setenv("DEMO_OPERATIONS_ENABLED", "true")
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    app = _bootstrap_app(postgres_session_factory, settings, fixed_now)
+
+    payload = {
+        "demo_run_id": "demo-test-run-001",
+        "items": [{"ingredient_id": "ING-002", "quantity": "250"}],
+    }
+    with TestClient(app) as client:
+        first = client.post(
+            "/internal/demo/stores/STORE-001/purchase-orders", json=payload
+        )
+        second = client.post(
+            "/internal/demo/stores/STORE-001/purchase-orders", json=payload
+        )
+
+    assert first.status_code == second.status_code == 201
+    assert first.json() == second.json()
+    purchase_order_id = first.json()["purchase_orders"][0]["purchase_order_id"]
+    with postgres_session_factory() as session:
+        purchase_orders = session.scalars(
+            select(PurchaseOrderRecord).where(
+                PurchaseOrderRecord.purchase_order_id == purchase_order_id
+            )
+        ).all()
+        outbox = session.scalars(
+            select(OutboxEventRecord).where(
+                OutboxEventRecord.aggregate_id == purchase_order_id
+            )
+        ).all()
+    assert len(purchase_orders) == len(outbox) == 1
+    assert outbox[0].event_type == "purchase_order_created"
+
+
+def test_demo_purchase_order_bootstrap_is_disabled_by_default(
+    postgres_session_factory, settings, fixed_now, monkeypatch
+) -> None:
+    monkeypatch.delenv("DEMO_OPERATIONS_ENABLED", raising=False)
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    app = _bootstrap_app(postgres_session_factory, settings, fixed_now)
+    with TestClient(app) as client:
+        response = client.post(
+            "/internal/demo/stores/STORE-001/purchase-orders",
+            json={
+                "demo_run_id": "demo-disabled",
+                "items": [{"ingredient_id": "ING-002", "quantity": "250"}],
+            },
+        )
+    assert (response.status_code, response.json()["code"]) == (
+        403,
+        "DEMO_OPERATIONS_DISABLED",
+    )
+
+
 def test_postgres_multi_item_order_aggregates_shared_ingredients(
     postgres_session_factory, settings, fixed_now
 ) -> None:

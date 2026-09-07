@@ -129,6 +129,32 @@ variable "flink_application_name" {
   default     = ""
 }
 
+variable "decision_api_base_url" {
+  description = "Base URL for the internal backend Decision API"
+  type        = string
+  default     = ""
+}
+
+variable "decision_api_timeout_seconds" {
+  type    = number
+  default = 25
+}
+
+variable "vpc_id" {
+  type    = string
+  default = ""
+}
+
+variable "private_subnet_ids" {
+  type    = list(string)
+  default = []
+}
+
+variable "backend_alb_security_group_id" {
+  type    = string
+  default = ""
+}
+
 variable "ops_lookback_days" {
   description = "ops/ 감사 JSONL을 며칠치 로드할지"
   type        = number

@@ -226,6 +226,9 @@ def _create_decision_router(
         athena,
         database=required["ATHENA_DATABASE_NAME"],
         workgroup=required["ATHENA_WORKGROUP_NAME"],
+        output_location=(
+            f"s3://{required['LAKE_BUCKET_NAME']}/system/athena-query-results/"
+        ),
     )
     decision = DecisionApplicationService(
         DynamoDBRealtimePrimitiveReader(

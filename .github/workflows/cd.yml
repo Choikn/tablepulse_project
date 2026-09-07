@@ -1,352 +1,657 @@
 name: Container image CD
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "backend/**"
-      - "generator/**"
-      - "contracts/**"
-      - "flink/**"
-      - "infra/stacks/realtime/**"
-      - "infra/modules/realtime/**"
-      - "infra/modules/storage/**"
-      - "infra/modules/streaming/**"
-      - ".github/workflows/cd.yml"
-  workflow_dispatch:
+    push:
+        branches:
+            - main
+        paths:
+            # Runtime application
+            - "backend/**"
+            - "generator/**"
+            - "contracts/**"
 
-# This workflow publishes immutable images, records their tags in the Terraform
-# source of truth, then rolls out only the ECS task definitions/services that
-# consume those tags.  ECS is never updated directly outside Terraform.
+            # Application runtime infrastructure
+            - "infra/stacks/application-runtime/**"
+            - "infra/modules/application-runtime/**"
+            - "infra/modules/serving/**"
+
+            # Realtime / Flink
+            - "flink/**"
+            - "infra/stacks/realtime/**"
+            - "infra/modules/realtime/**"
+            - "infra/modules/storage/**"
+            - "infra/modules/streaming/**"
+
+            # CD itself
+            - ".github/workflows/cd.yml"
+
+    workflow_dispatch:
+
+# Images use immutable Git SHA tags.
+# Terraform remains the source of truth for runtime infrastructure and
+# deployed image versions.
 permissions:
-  contents: write
-  id-token: write
+    contents: write
+    id-token: write
 
 concurrency:
-  group: container-image-cd-${{ github.ref }}
-  cancel-in-progress: false
+    group: container-image-cd-${{ github.ref }}
+    cancel-in-progress: false
 
 env:
-  AWS_REGION: ${{ vars.AWS_REGION || 'ca-central-1' }}
-  AWS_CD_ROLE_ARN: arn:aws:iam::827913617635:role/tablepulse-dev-github-actions-cd
-  ECR_BACKEND_REPOSITORY: tablepulse-dev-backend-runtime
-  ECR_GENERATOR_REPOSITORY: tablepulse-dev-generator-runtime
-  AWS_RUNTIME_DEPLOY_ROLE_ARN: arn:aws:iam::827913617635:role/tablepulse-dev-github-actions-runtime-deploy
+    AWS_REGION: ${{ vars.AWS_REGION || 'ca-central-1' }}
+
+    # Non-secret deployment configuration.
+    AWS_CD_ROLE_ARN: arn:aws:iam::827913617635:role/tablepulse-dev-github-actions-cd
+    AWS_RUNTIME_DEPLOY_ROLE_ARN: arn:aws:iam::827913617635:role/tablepulse-dev-github-actions-runtime-deploy
+
+    ECR_BACKEND_REPOSITORY: tablepulse-dev-backend-runtime
+    ECR_GENERATOR_REPOSITORY: tablepulse-dev-generator-runtime
+
 jobs:
-  changes:
-    name: Detect changed paths
-    runs-on: ubuntu-latest
-    outputs:
-      backend: ${{ steps.filter.outputs.backend }}
-      generator: ${{ steps.filter.outputs.generator }}
-      flink: ${{ steps.filter.outputs.flink }}
-      realtime: ${{ steps.filter.outputs.realtime }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
-        id: filter
-        with:
-          filters: |
-            backend:
-              - 'backend/**'
-              - 'contracts/**'
-            generator:
-              - 'generator/**'
-            flink:
-              - 'flink/**'
-              - 'contracts/**'
-            realtime:
-              - 'infra/stacks/realtime/**'
-              - 'infra/modules/realtime/**'
-              - 'infra/modules/storage/**'
-              - 'infra/modules/streaming/**'
+    # ---------------------------------------------------------------------------
+    # Detect changes
+    # ---------------------------------------------------------------------------
+    changes:
+        name: Detect changed paths
+        runs-on: ubuntu-latest
 
-  build-and-push:
-    name: Build, record, and deploy immutable images
-    needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.generator == 'true'
-    runs-on: ubuntu-latest
+        outputs:
+            backend: ${{ steps.filter.outputs.backend }}
+            generator: ${{ steps.filter.outputs.generator }}
+            application_runtime: ${{ steps.filter.outputs.application_runtime }}
+            flink: ${{ steps.filter.outputs.flink }}
+            realtime: ${{ steps.filter.outputs.realtime }}
 
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Validate required repository variables
-        env:
-          AWS_CD_ROLE_ARN: ${{ env.AWS_CD_ROLE_ARN }}
-          AWS_RUNTIME_DEPLOY_ROLE_ARN: ${{ env.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
-          ECR_BACKEND_REPOSITORY: ${{ env.ECR_BACKEND_REPOSITORY }}
-          ECR_GENERATOR_REPOSITORY: ${{ env.ECR_GENERATOR_REPOSITORY }}
-        shell: bash
-        run: |
-          for name in AWS_CD_ROLE_ARN AWS_RUNTIME_DEPLOY_ROLE_ARN ECR_BACKEND_REPOSITORY ECR_GENERATOR_REPOSITORY; do
-            if [ -z "${!name}" ]; then
-              echo "Missing GitHub Actions variable: $name" >&2
-              exit 1
-            fi
-          done
+            - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
+              id: filter
+              with:
+                  filters: |
+                      backend:
+                        - 'backend/**'
+                        - 'contracts/**'
 
-      - name: Configure AWS credentials through GitHub OIDC
-        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
-        with:
-          role-to-assume: ${{ env.AWS_CD_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
+                      generator:
+                        - 'generator/**'
 
-      - name: Authenticate Docker with Amazon ECR
-        id: ecr
-        shell: bash
-        run: |
-          account_id="$(aws sts get-caller-identity --query Account --output text)"
-          registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-          aws ecr get-login-password --region "$AWS_REGION" |
-            docker login --username AWS --password-stdin "$registry"
-          echo "registry=$registry" >> "$GITHUB_OUTPUT"
+                      application_runtime:
+                        - 'infra/stacks/application-runtime/**'
+                        - 'infra/modules/application-runtime/**'
+                        - 'infra/modules/serving/**'
 
-      - name: Build and push backend runtime image
-        id: backend
-        env:
-          REGISTRY: ${{ steps.ecr.outputs.registry }}
-          REPOSITORY: ${{ env.ECR_BACKEND_REPOSITORY }}
-        shell: bash
-        run: |
-          image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
-          docker build --file backend/Dockerfile --tag "$image" .
-          docker push "$image"
-          echo "image=$image" >> "$GITHUB_OUTPUT"
+                      flink:
+                        - 'flink/**'
+                        - 'contracts/**'
 
-      - name: Build and push generator runtime image
-        id: generator
-        env:
-          REGISTRY: ${{ steps.ecr.outputs.registry }}
-          REPOSITORY: ${{ env.ECR_GENERATOR_REPOSITORY }}
-        shell: bash
-        run: |
-          image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
-          docker build --file generator/Dockerfile --tag "$image" .
-          docker push "$image"
-          echo "image=$image" >> "$GITHUB_OUTPUT"
+                      realtime:
+                        - 'infra/stacks/realtime/**'
+                        - 'infra/modules/realtime/**'
+                        - 'infra/modules/storage/**'
+                        - 'infra/modules/streaming/**'
 
-      - name: Record deployed image tags in Terraform configuration
-        env:
-          BACKEND_TAG: sha-${{ github.sha }}
-          GENERATOR_TAG: sha-${{ github.sha }}
-        shell: bash
-        run: |
-          tfvars="infra/stacks/application-runtime/terraform.tfvars"
-          sed -i -E "s|^(backend_image_tag[[:space:]]*=[[:space:]]*).*$|\\1\"${BACKEND_TAG}\"|" "$tfvars"
-          sed -i -E "s|^(generator_image_tag[[:space:]]*=[[:space:]]*).*$|\\1\"${GENERATOR_TAG}\"|" "$tfvars"
+    # ---------------------------------------------------------------------------
+    # Application runtime
+    # ---------------------------------------------------------------------------
+    deploy-application-runtime:
+        name: Build images and deploy application runtime
+        needs: changes
 
-          if git diff --quiet -- "$tfvars"; then
-            echo "Image tags already match Terraform configuration."
-            exit 0
-          fi
+        if: >
+            github.event_name == 'workflow_dispatch' ||
+            needs.changes.outputs.backend == 'true' ||
+            needs.changes.outputs.generator == 'true' ||
+            needs.changes.outputs.application_runtime == 'true'
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "$tfvars"
-          git commit -m "chore(deploy): record runtime images for ${GITHUB_SHA}"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+        runs-on: ubuntu-latest
 
-      - name: Configure deployment credentials through GitHub OIDC
-        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
-        with:
-          role-to-assume: ${{ env.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
-        with:
-          terraform_version: "1.11.0"
-          terraform_wrapper: false
+            - name: Validate deployment configuration
+              shell: bash
+              run: |
+                  for name in \
+                    AWS_CD_ROLE_ARN \
+                    AWS_RUNTIME_DEPLOY_ROLE_ARN \
+                    ECR_BACKEND_REPOSITORY \
+                    ECR_GENERATOR_REPOSITORY
+                  do
+                    if [ -z "${!name}" ]; then
+                      echo "Missing deployment configuration: $name" >&2
+                      exit 1
+                    fi
+                  done
 
-      - name: Roll out Terraform-managed runtime images
-        working-directory: infra/stacks/application-runtime
-        shell: bash
-        run: |
-          terraform init -input=false -lockfile=readonly
-          terraform apply -input=false -auto-approve -refresh=false \
-            -target=module.application_runtime.aws_ecs_task_definition.backend_api \
-            -target=module.application_runtime.aws_ecs_task_definition.outbox_worker \
-            -target=module.application_runtime.aws_ecs_task_definition.bootstrap \
-            -target=module.application_runtime.aws_ecs_task_definition.realtime_producer \
-            -target=module.application_runtime.aws_ecs_service.backend_api \
-            -target=module.application_runtime.aws_ecs_service.outbox_worker \
-            -target=module.application_runtime.aws_ecs_service.realtime_producer
+            # -----------------------------------------------------------------------
+            # Build immutable runtime images only when application code changed.
+            # -----------------------------------------------------------------------
+            - name: Configure AWS credentials for image publishing
+              if: >
+                  github.event_name == 'workflow_dispatch' ||
+                  needs.changes.outputs.backend == 'true' ||
+                  needs.changes.outputs.generator == 'true'
+              uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
+              with:
+                  role-to-assume: ${{ env.AWS_CD_ROLE_ARN }}
+                  aws-region: ${{ env.AWS_REGION }}
 
-      - name: Publish image references
-        shell: bash
-        run: |
-          {
-            echo "## Published container images"
-            echo
-            echo "- Backend / Outbox Worker: \`${{ steps.backend.outputs.image }}\`"
-            echo "- Generator / Realtime Producer: \`${{ steps.generator.outputs.image }}\`"
-            echo
-            echo "Both repositories use immutable Git commit tags. The workflow records the deployed tags in Terraform and rolls out the affected ECS task definitions/services."
-          } >> "$GITHUB_STEP_SUMMARY"
+            - name: Authenticate Docker with Amazon ECR
+              id: ecr
+              if: >
+                  github.event_name == 'workflow_dispatch' ||
+                  needs.changes.outputs.backend == 'true' ||
+                  needs.changes.outputs.generator == 'true'
+              shell: bash
+              run: |
+                  account_id="$(
+                    aws sts get-caller-identity \
+                      --query Account \
+                      --output text
+                  )"
 
-  deploy-flink:
-    name: Build and deploy Managed Flink bundle
-    needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.flink == 'true' || needs.changes.outputs.realtime == 'true'
-    runs-on: ubuntu-latest
+                  registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+                  aws ecr get-login-password --region "$AWS_REGION" |
+                    docker login \
+                      --username AWS \
+                      --password-stdin \
+                      "$registry"
 
-      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
-        with:
-          version: "latest"
+                  echo "registry=$registry" >> "$GITHUB_OUTPUT"
 
-      - name: Install bundle prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes zip
+            - name: Build and push backend runtime image
+              id: backend
+              if: >
+                  github.event_name == 'workflow_dispatch' ||
+                  needs.changes.outputs.backend == 'true' ||
+                  needs.changes.outputs.generator == 'true'
+              env:
+                  REGISTRY: ${{ steps.ecr.outputs.registry }}
+                  REPOSITORY: ${{ env.ECR_BACKEND_REPOSITORY }}
+              shell: bash
+              run: |
+                  image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
 
-      - name: Install Flink dependencies
-        working-directory: flink
-        run: uv sync --dev
+                  docker build \
+                    --file backend/Dockerfile \
+                    --tag "$image" \
+                    .
 
-      - name: Flink lint
-        working-directory: flink
-        run: uv run ruff check .
+                  docker push "$image"
 
-      - name: Flink tests
-        working-directory: flink
-        run: uv run pytest -v
+                  echo "image=$image" >> "$GITHUB_OUTPUT"
 
-      - name: Validate stateful topology compatibility contract
-        working-directory: flink
-        run: uv run python scripts/check_state_compatibility.py --baseline stateful_topology_baseline.json
+            - name: Build and push generator runtime image
+              id: generator
+              if: >
+                  github.event_name == 'workflow_dispatch' ||
+                  needs.changes.outputs.backend == 'true' ||
+                  needs.changes.outputs.generator == 'true'
+              env:
+                  REGISTRY: ${{ steps.ecr.outputs.registry }}
+                  REPOSITORY: ${{ env.ECR_GENERATOR_REPOSITORY }}
+              shell: bash
+              run: |
+                  image="${REGISTRY}/${REPOSITORY}:sha-${GITHUB_SHA}"
 
-      - name: Build immutable Flink bundle
-        working-directory: flink
-        run: bash scripts/build_bundle.sh
+                  docker build \
+                    --file generator/Dockerfile \
+                    --tag "$image" \
+                    .
 
-      - name: Configure deployment credentials through GitHub OIDC
-        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
-        with:
-          role-to-assume: ${{ env.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
+                  docker push "$image"
 
-      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
-        with:
-          terraform_version: "1.11.0"
-          terraform_wrapper: false
+                  echo "image=$image" >> "$GITHUB_OUTPUT"
 
-      - name: Initialise realtime Terraform
-        working-directory: infra/stacks/realtime
-        run: terraform init -input=false -lockfile=readonly
+            # -----------------------------------------------------------------------
+            # Record immutable image tags in Terraform.
+            #
+            # [skip ci] is important because application-runtime/** itself now
+            # triggers this workflow.
+            # -----------------------------------------------------------------------
+            - name: Record deployed image tags in Terraform configuration
+              if: >
+                  github.event_name == 'workflow_dispatch' ||
+                  needs.changes.outputs.backend == 'true' ||
+                  needs.changes.outputs.generator == 'true'
+              env:
+                  BACKEND_TAG: sha-${{ github.sha }}
+                  GENERATOR_TAG: sha-${{ github.sha }}
+              shell: bash
+              run: |
+                  tfvars="infra/stacks/application-runtime/terraform.tfvars"
 
-      - name: Upload immutable Flink artifact
-        id: artifact
-        working-directory: flink
-        shell: bash
-        run: |
-          key="system/flink/artifacts/app-${GITHUB_SHA}.zip"
-          bucket="$(cd ../infra/stacks/realtime && terraform output -raw lake_bucket_name)"
-          app_name="$(cd ../infra/stacks/realtime && terraform output -raw flink_application_name)"
-          checksum="$(sha256sum build/app.zip | awk '{print $1}')"
+                  sed -i -E \
+                    "s|^(backend_image_tag[[:space:]]*=[[:space:]]*).*$|\\1\"${BACKEND_TAG}\"|" \
+                    "$tfvars"
 
-          if metadata="$(aws s3api head-object --bucket "$bucket" --key "$key" --query 'Metadata.sha256' --output text 2>/dev/null)"; then
-            if [ "$metadata" != "$checksum" ]; then
-              echo "Immutable Flink artifact already exists with a different checksum: s3://$bucket/$key" >&2
-              exit 1
-            fi
-            echo "Artifact already exists with matching checksum; upload skipped."
-          else
-            aws s3 cp build/app.zip "s3://$bucket/$key" --metadata "sha256=$checksum"
-          fi
+                  sed -i -E \
+                    "s|^(generator_image_tag[[:space:]]*=[[:space:]]*).*$|\\1\"${GENERATOR_TAG}\"|" \
+                    "$tfvars"
 
-          echo "bucket=$bucket" >> "$GITHUB_OUTPUT"
-          echo "app_name=$app_name" >> "$GITHUB_OUTPUT"
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+                  if git diff --quiet -- "$tfvars"; then
+                    echo "Image tags already match Terraform configuration."
+                    exit 0
+                  fi
 
-      - name: Terraform plan
-        working-directory: infra/stacks/realtime
-        env:
-          FLINK_ARTIFACT_KEY: ${{ steps.artifact.outputs.key }}
-          REALTIME_CHANGED: ${{ needs.changes.outputs.realtime }}
-        run: |
-          terraform plan -input=false -no-color \
-            -var="flink_app_bundle_s3_key=${FLINK_ARTIFACT_KEY}" \
-            -var="flink_application_restore_type=RESTORE_FROM_CUSTOM_SNAPSHOT" \
-            -var="flink_application_snapshot_name=UPDATEAPPLICATION-tablepulse-realtime-1788710701011" \
-            -var="flink_allow_non_restored_state=false" \
-            -out=full.tfplan
-          terraform show -no-color full.tfplan
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          destroy_count="$(terraform show -json full.tfplan | jq '[.resource_changes[]?.change.actions[]? | select(. == "delete")] | length')"
-          if [ "$destroy_count" -ne 0 ]; then
-            echo "Refusing Flink deployment plan containing $destroy_count delete action(s)." >&2
-            exit 1
-          fi
+                  git add "$tfvars"
 
-          unexpected="$(terraform show -json full.tfplan | jq -r '
-            [.resource_changes[]?
-             | select(.change.actions != ["no-op"])
-             | select(.address != "module.realtime.aws_kinesisanalyticsv2_application.realtime")
-             | select(.address != "module.streaming.aws_kinesis_firehose_delivery_stream.bronze")
-             | .address] | .[]')"
-          if [ -n "$unexpected" ]; then
-            echo "Refusing Flink deployment because the plan contains unrelated resource changes:" >&2
-            echo "$unexpected" >&2
-            exit 1
-          fi
+                  git commit \
+                    -m "chore(deploy): record runtime images for ${GITHUB_SHA} [skip ci]"
 
-          firehose_changes="$(terraform show -json full.tfplan | jq '[.resource_changes[]?
-            | select(.address == "module.streaming.aws_kinesis_firehose_delivery_stream.bronze")
-            | select(.change.actions != ["no-op"])] | length')"
-          if [ "$firehose_changes" -ne 0 ]; then
-            if [ "$REALTIME_CHANGED" = "true" ]; then
-              echo "Realtime Terraform changed together with the known Firehose normalization; refusing to mix it into Flink CD." >&2
-              exit 1
-            fi
-            echo "Known Firehose AppendDelimiter normalization detected; isolating the Flink application target."
-            terraform plan -input=false -no-color \
-              -target=module.realtime.aws_kinesisanalyticsv2_application.realtime \
-              -var="flink_app_bundle_s3_key=${FLINK_ARTIFACT_KEY}" \
-              -var="flink_application_restore_type=RESTORE_FROM_CUSTOM_SNAPSHOT" \
-              -var="flink_application_snapshot_name=UPDATEAPPLICATION-tablepulse-realtime-1788710701011" \
-              -var="flink_allow_non_restored_state=false" \
-              -out=tfplan
-          else
-            mv full.tfplan tfplan
-          fi
+                  git push origin "HEAD:${GITHUB_REF_NAME}"
 
-      - name: Terraform apply
-        working-directory: infra/stacks/realtime
-        run: terraform apply -input=false -auto-approve tfplan
+            # -----------------------------------------------------------------------
+            # Full application-runtime Terraform deployment.
+            #
+            # No -target.
+            # No -refresh=false.
+            # -----------------------------------------------------------------------
+            - name: Configure application runtime deployment credentials
+              uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
+              with:
+                  role-to-assume: ${{ env.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
+                  aws-region: ${{ env.AWS_REGION }}
 
-      - name: Verify Managed Flink deployment
-        env:
-          FLINK_APP_NAME: ${{ steps.artifact.outputs.app_name }}
-          FLINK_ARTIFACT_KEY: ${{ steps.artifact.outputs.key }}
-        shell: bash
-        run: |
-          for attempt in {1..30}; do
-            status="$(aws kinesisanalyticsv2 describe-application --application-name "$FLINK_APP_NAME" --region "$AWS_REGION" --query 'ApplicationDetail.ApplicationStatus' --output text)"
-            echo "Managed Flink status: $status"
-            case "$status" in
-              RUNNING) break ;;
-              FAILED|DELETING) exit 1 ;;
-            esac
-            sleep 10
-          done
+            - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+              with:
+                  terraform_version: "1.11.0"
+                  terraform_wrapper: false
 
-          actual_key="$(aws kinesisanalyticsv2 describe-application --application-name "$FLINK_APP_NAME" --region "$AWS_REGION" --query 'ApplicationDetail.ApplicationConfigurationDescription.ApplicationCodeConfigurationDescription.CodeContentDescription.S3ApplicationCodeLocationDescription.FileKey' --output text)"
-          test "$actual_key" = "$FLINK_ARTIFACT_KEY"
+            - name: Initialise application runtime Terraform
+              working-directory: infra/stacks/application-runtime
+              run: |
+                  terraform init \
+                    -input=false \
+                    -lockfile=readonly
 
-      - name: Publish Flink deployment summary
-        env:
-          FLINK_ARTIFACT_KEY: ${{ steps.artifact.outputs.key }}
-          FLINK_ARTIFACT_CHECKSUM: ${{ steps.artifact.outputs.checksum }}
-        run: |
-          {
-            echo "## Managed Flink deployment"
-            echo
-            echo "- Application: `tablepulse-realtime`"
-            echo "- Artifact: `${FLINK_ARTIFACT_KEY}`"
-            echo "- SHA-256: `${FLINK_ARTIFACT_CHECKSUM}`"
-            echo "- Terraform-managed deployment verified as RUNNING."
-          } >> "$GITHUB_STEP_SUMMARY"
+            - name: Plan application runtime
+              working-directory: infra/stacks/application-runtime
+              shell: bash
+              run: |
+                  terraform plan \
+                    -input=false \
+                    -no-color \
+                    -out=tfplan
+
+                  terraform show \
+                    -no-color \
+                    tfplan
+
+                  pure_delete_count="$(
+                    terraform show -json tfplan |
+                      jq '[
+                        .resource_changes[]?
+                        | select(.change.actions == ["delete"])
+                      ] | length'
+                  )"
+
+                  if [ "$pure_delete_count" -ne 0 ]; then
+                    echo \
+                      "Refusing application-runtime deployment containing ${pure_delete_count} pure delete action(s)." \
+                      >&2
+                    exit 1
+                  fi
+
+            - name: Apply application runtime
+              working-directory: infra/stacks/application-runtime
+              run: |
+                  terraform apply \
+                    -input=false \
+                    -auto-approve \
+                    tfplan
+
+            - name: Publish application runtime deployment summary
+              shell: bash
+              run: |
+                  {
+                    echo "## Application runtime deployment"
+                    echo
+
+                    if [ -n "${{ steps.backend.outputs.image }}" ]; then
+                      echo "- Backend / Outbox Worker: \`${{ steps.backend.outputs.image }}\`"
+                    fi
+
+                    if [ -n "${{ steps.generator.outputs.image }}" ]; then
+                      echo "- Generator / Realtime Producer: \`${{ steps.generator.outputs.image }}\`"
+                    fi
+
+                    echo "- Full application-runtime Terraform plan/apply completed."
+                    echo "- Terraform refresh enabled."
+                    echo "- Targeted apply not used."
+                  } >> "$GITHUB_STEP_SUMMARY"
+
+    # ---------------------------------------------------------------------------
+    # Managed Flink
+    # ---------------------------------------------------------------------------
+    deploy-flink:
+        name: Build and deploy Managed Flink bundle
+        needs: changes
+
+        if: >
+            github.event_name == 'workflow_dispatch' ||
+            needs.changes.outputs.flink == 'true' ||
+            needs.changes.outputs.realtime == 'true'
+
+        runs-on: ubuntu-latest
+
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+            - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+              with:
+                  version: "latest"
+
+            - name: Install bundle prerequisites
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install --yes zip
+
+            - name: Install Flink dependencies
+              working-directory: flink
+              run: |
+                  uv sync --dev
+
+            - name: Flink lint
+              working-directory: flink
+              run: |
+                  uv run ruff check .
+
+            - name: Flink tests
+              working-directory: flink
+              run: |
+                  uv run pytest -v
+
+            # Keep the stateful compatibility guard.
+            - name: Validate stateful topology compatibility contract
+              working-directory: flink
+              run: |
+                  uv run python scripts/check_state_compatibility.py \
+                    --baseline stateful_topology_baseline.json
+
+            - name: Build immutable Flink bundle
+              working-directory: flink
+              run: |
+                  bash scripts/build_bundle.sh
+
+            - name: Configure deployment credentials through GitHub OIDC
+              uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
+              with:
+                  role-to-assume: ${{ env.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
+                  aws-region: ${{ env.AWS_REGION }}
+
+            - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+              with:
+                  terraform_version: "1.11.0"
+                  terraform_wrapper: false
+
+            - name: Initialise realtime Terraform
+              working-directory: infra/stacks/realtime
+              run: |
+                  terraform init \
+                    -input=false \
+                    -lockfile=readonly
+
+            # -----------------------------------------------------------------------
+            # Immutable Flink artifact
+            # -----------------------------------------------------------------------
+            - name: Upload immutable Flink artifact
+              id: artifact
+              working-directory: flink
+              shell: bash
+              run: |
+                  key="system/flink/artifacts/app-${GITHUB_SHA}.zip"
+
+                  bucket="$(
+                    cd ../infra/stacks/realtime &&
+                    terraform output -raw lake_bucket_name
+                  )"
+
+                  app_name="$(
+                    cd ../infra/stacks/realtime &&
+                    terraform output -raw flink_application_name
+                  )"
+
+                  checksum="$(
+                    sha256sum build/app.zip |
+                    awk '{print $1}'
+                  )"
+
+                  if metadata="$(
+                    aws s3api head-object \
+                      --bucket "$bucket" \
+                      --key "$key" \
+                      --query 'Metadata.sha256' \
+                      --output text \
+                      2>/dev/null
+                  )"; then
+
+                    if [ "$metadata" != "$checksum" ]; then
+                      echo \
+                        "Immutable Flink artifact already exists with a different checksum: s3://${bucket}/${key}" \
+                        >&2
+                      exit 1
+                    fi
+
+                    echo "Artifact already exists with matching checksum; upload skipped."
+
+                  else
+                    aws s3 cp \
+                      build/app.zip \
+                      "s3://${bucket}/${key}" \
+                      --metadata "sha256=${checksum}"
+                  fi
+
+                  echo "bucket=$bucket" >> "$GITHUB_OUTPUT"
+                  echo "app_name=$app_name" >> "$GITHUB_OUTPUT"
+                  echo "key=$key" >> "$GITHUB_OUTPUT"
+                  echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+
+            # -----------------------------------------------------------------------
+            # Full realtime Terraform plan.
+            #
+            # The old unrelated-resource allowlist and Firehose-specific targeted
+            # fallback are intentionally removed.
+            #
+            # New legitimate realtime resources are therefore deployed normally.
+            # -----------------------------------------------------------------------
+            - name: Plan realtime infrastructure
+              working-directory: infra/stacks/realtime
+              env:
+                  FLINK_ARTIFACT_KEY: ${{ steps.artifact.outputs.key }}
+              shell: bash
+              run: |
+                  terraform plan \
+                    -input=false \
+                    -no-color \
+                    -var="flink_app_bundle_s3_key=${FLINK_ARTIFACT_KEY}" \
+                    -var="flink_application_restore_type=RESTORE_FROM_CUSTOM_SNAPSHOT" \
+                    -var="flink_application_snapshot_name=UPDATEAPPLICATION-tablepulse-realtime-1788710701011" \
+                    -var="flink_allow_non_restored_state=false" \
+                    -out=tfplan
+
+                  terraform show \
+                    -no-color \
+                    tfplan
+
+                  # Block only pure deletes.
+                  #
+                  # Terraform replacements such as ["create","delete"] are allowed,
+                  # because immutable resources can legitimately require replacement.
+                  pure_delete_count="$(
+                    terraform show -json tfplan |
+                      jq '[
+                        .resource_changes[]?
+                        | select(.change.actions == ["delete"])
+                      ] | length'
+                  )"
+
+                  if [ "$pure_delete_count" -ne 0 ]; then
+                    echo \
+                      "Refusing realtime deployment containing ${pure_delete_count} pure delete action(s)." \
+                      >&2
+                    exit 1
+                  fi
+
+            - name: Apply realtime infrastructure
+              working-directory: infra/stacks/realtime
+              run: |
+                  terraform apply \
+                    -input=false \
+                    -auto-approve \
+                    tfplan
+
+            # -----------------------------------------------------------------------
+            # Terraform can leave a Managed Flink application in READY.
+            # Start it explicitly when necessary.
+            # -----------------------------------------------------------------------
+            - name: Ensure Managed Flink application is running
+              env:
+                  FLINK_APP_NAME: ${{ steps.artifact.outputs.app_name }}
+              shell: bash
+              run: |
+                  status="$(
+                    aws kinesisanalyticsv2 describe-application \
+                      --application-name "$FLINK_APP_NAME" \
+                      --region "$AWS_REGION" \
+                      --query 'ApplicationDetail.ApplicationStatus' \
+                      --output text
+                  )"
+
+                  echo "Managed Flink status after Terraform apply: $status"
+
+                  case "$status" in
+                    RUNNING)
+                      echo "Managed Flink application is already RUNNING."
+                      ;;
+
+                    READY)
+                      echo "Managed Flink application is READY. Starting application..."
+
+                      aws kinesisanalyticsv2 start-application \
+                        --application-name "$FLINK_APP_NAME" \
+                        --region "$AWS_REGION"
+                      ;;
+
+                    STARTING|UPDATING|AUTOSCALING|STOPPING)
+                      echo "Managed Flink application is transitioning: $status"
+                      ;;
+
+                    FAILED|DELETING)
+                      echo "Managed Flink application entered terminal status: $status" >&2
+                      exit 1
+                      ;;
+
+                    *)
+                      echo "Unexpected Managed Flink application status: $status" >&2
+                      exit 1
+                      ;;
+                  esac
+
+            # -----------------------------------------------------------------------
+            # Wait for RUNNING and verify the deployed immutable artifact.
+            # -----------------------------------------------------------------------
+            - name: Verify Managed Flink deployment
+              env:
+                  FLINK_APP_NAME: ${{ steps.artifact.outputs.app_name }}
+                  FLINK_ARTIFACT_KEY: ${{ steps.artifact.outputs.key }}
+              shell: bash
+              run: |
+                  reached_running=false
+
+                  for attempt in {1..60}; do
+                    status="$(
+                      aws kinesisanalyticsv2 describe-application \
+                        --application-name "$FLINK_APP_NAME" \
+                        --region "$AWS_REGION" \
+                        --query 'ApplicationDetail.ApplicationStatus' \
+                        --output text
+                    )"
+
+                    echo \
+                      "Managed Flink status (${attempt}/60): ${status}"
+
+                    case "$status" in
+                      RUNNING)
+                        reached_running=true
+                        break
+                        ;;
+
+                      FAILED|DELETING)
+                        echo \
+                          "Managed Flink deployment failed with status: ${status}" \
+                          >&2
+                        exit 1
+                        ;;
+
+                      READY)
+                        # If an asynchronous transition returned to READY before the
+                        # previous start attempt could take effect, start it once more.
+                        echo "Managed Flink application is READY. Starting application..."
+
+                        aws kinesisanalyticsv2 start-application \
+                          --application-name "$FLINK_APP_NAME" \
+                          --region "$AWS_REGION"
+                        ;;
+
+                      *)
+                        ;;
+                    esac
+
+                    sleep 10
+                  done
+
+                  if [ "$reached_running" != "true" ]; then
+                    final_status="$(
+                      aws kinesisanalyticsv2 describe-application \
+                        --application-name "$FLINK_APP_NAME" \
+                        --region "$AWS_REGION" \
+                        --query 'ApplicationDetail.ApplicationStatus' \
+                        --output text
+                    )"
+
+                    echo \
+                      "Managed Flink did not reach RUNNING. Final status: ${final_status}" \
+                      >&2
+
+                    exit 1
+                  fi
+
+                  actual_key="$(
+                    aws kinesisanalyticsv2 describe-application \
+                      --application-name "$FLINK_APP_NAME" \
+                      --region "$AWS_REGION" \
+                      --query 'ApplicationDetail.ApplicationConfigurationDescription.ApplicationCodeConfigurationDescription.CodeContentDescription.S3ApplicationCodeLocationDescription.FileKey' \
+                      --output text
+                  )"
+
+                  echo "Expected Flink artifact: ${FLINK_ARTIFACT_KEY}"
+                  echo "Actual Flink artifact:   ${actual_key}"
+
+                  if [ "$actual_key" != "$FLINK_ARTIFACT_KEY" ]; then
+                    echo "Managed Flink is not running the expected artifact." >&2
+                    exit 1
+                  fi
+
+            - name: Publish Flink deployment summary
+              env:
+                  FLINK_ARTIFACT_KEY: ${{ steps.artifact.outputs.key }}
+                  FLINK_ARTIFACT_CHECKSUM: ${{ steps.artifact.outputs.checksum }}
+              shell: bash
+              run: |
+                  {
+                    echo "## Managed Flink deployment"
+                    echo
+                    echo "- Application: \`tablepulse-realtime\`"
+                    echo "- Artifact: \`${FLINK_ARTIFACT_KEY}\`"
+                    echo "- SHA-256: \`${FLINK_ARTIFACT_CHECKSUM}\`"
+                    echo "- Stateful topology compatibility: PASS"
+                    echo "- Full realtime Terraform plan/apply completed."
+                    echo "- Managed Flink verified as RUNNING."
+                  } >> "$GITHUB_STEP_SUMMARY"

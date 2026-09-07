@@ -11,9 +11,9 @@ from tablepulse_realtime.compatibility import (
 from tablepulse_realtime.state_contract import contract_dict
 
 
-def test_stateful_operator_uids_are_unique_and_descriptors_match() -> None:
+def test_stateful_operator_identity_and_descriptors_match() -> None:
     operators = contract_dict()["operators"]
-    assert len({item["uid"] for item in operators}) == len(operators)
+    assert all(item["uid"] is None for item in operators)
     assert {item["logical_name"] for item in operators} == {
         "event-dedup",
         "inventory-projector",
@@ -33,7 +33,7 @@ def test_unchanged_contract_is_allowed() -> None:
     findings = classify(contract_dict(), contract_dict())
     assert deployment_allowed(findings)
     assert all(
-        item["classification"] == Compatibility.SAFE_STATELESS_CHANGE
+        item["classification"] == Compatibility.SAFE_STATEFUL_MIGRATION
         for item in findings
     )
 
@@ -41,6 +41,9 @@ def test_unchanged_contract_is_allowed() -> None:
 def test_uid_change_is_blocked() -> None:
     baseline = contract_dict()
     current = contract_dict()
+    baseline["identity_mode"] = "explicit-uid"
+    current["identity_mode"] = "explicit-uid"
+    baseline["operators"][0]["uid"] = "old"
     current["operators"][0]["uid"] = "changed"
     findings = classify(baseline, current)
     assert any(

@@ -100,7 +100,9 @@ def log_processing_run_event(
             "target_date": target_date,
             "historical_run_id": historical_run_id,
             "execution_id": execution_id,
-            "counts": json.dumps(counts, sort_keys=True) if counts is not None else None,
+            "counts": (
+                json.dumps(counts, sort_keys=True) if counts is not None else None
+            ),
             "error": error,
         }
         key = processing_run_key(processing_run_id, phase, request_id, started_at)
@@ -113,4 +115,7 @@ def log_processing_run_event(
             ContentType="application/x-ndjson",
         )
     except Exception as exc:  # noqa: BLE001 - observability must never break the pipeline
-        print(f"[ops_log] failed to write processing_run event ({phase=}, {processing_run_id=}): {exc!r}")
+        print(
+            "[ops_log] failed to write processing_run event "
+            f"({phase=}, {processing_run_id=}): {exc!r}"
+        )

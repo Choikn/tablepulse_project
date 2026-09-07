@@ -20,6 +20,8 @@ class Config:
     athena_workgroup: str
     athena_output: str
     glue_database: str
+    decision_api_base_url: str
+    decision_api_timeout_seconds: float
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -39,4 +41,8 @@ class Config:
             athena_workgroup=e.get("ATHENA_WORKGROUP", ""),
             athena_output=e.get("ATHENA_OUTPUT_URI", ""),
             glue_database=e.get("GLUE_DATABASE", ""),
+            decision_api_base_url=e.get("DECISION_API_BASE_URL", "").rstrip("/"),
+            decision_api_timeout_seconds=float(
+                e.get("DECISION_API_TIMEOUT_SECONDS", "10")
+            ),
         )

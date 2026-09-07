@@ -15,36 +15,36 @@ from pathlib import Path
 @dataclass(frozen=True)
 class StatefulOperatorContract:
     logical_name: str
-    uid: str
+    uid: str | None
     state_descriptors: tuple[str, ...]
     key_by: str
 
 
 STATEFUL_OPERATORS: tuple[StatefulOperatorContract, ...] = (
     StatefulOperatorContract(
-        "event-dedup", "tablepulse.dedup.v1", ("dedup_seen",), "event_id"
+        "event-dedup", None, ("dedup_seen",), "event_id"
     ),
     StatefulOperatorContract(
         "inventory-projector",
-        "tablepulse.inventory-projector.v1",
+        None,
         ("inventory_projector",),
         "store_id+ingredient_id",
     ),
     StatefulOperatorContract(
         "purchase-order-projector",
-        "tablepulse.purchase-order-projector.v1",
+        None,
         ("purchase_order_projector",),
         "purchase_order_id",
     ),
     StatefulOperatorContract(
-        "store-sales", "tablepulse.store-sales.v1", ("store_sales",), "store_id"
+        "store-sales", None, ("store_sales",), "store_id"
     ),
     StatefulOperatorContract(
-        "menu-sales", "tablepulse.menu-sales.v1", ("menu_sales",), "store_id+menu_id"
+        "menu-sales", None, ("menu_sales",), "store_id+menu_id"
     ),
     StatefulOperatorContract(
         "reconciliation",
-        "tablepulse.reconciliation.v1",
+        None,
         ("recon_acc", "recon_tracker", "recon_open_windows"),
         "store_id+ingredient_id",
     ),
@@ -57,7 +57,11 @@ def contract_dict() -> dict[str, object]:
         value = asdict(item)
         value["state_descriptors"] = list(item.state_descriptors)
         operators.append(value)
-    return {"contract_version": 1, "operators": operators}
+    return {
+        "contract_version": 2,
+        "identity_mode": "legacy-auto-generated",
+        "operators": operators,
+    }
 
 
 def write_contract(path: str | Path) -> None:

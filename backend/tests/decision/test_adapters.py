@@ -19,6 +19,7 @@ from backend.app.db_models import (
 )
 from backend.app.decision.adapters.baseline import (
     AthenaGoldBaselineReader,
+    AthenaPointQuery,
     BaselineAdapterError,
 )
 from backend.app.decision.adapters.operational import (
@@ -160,6 +161,34 @@ class Query:
         if "area_ingredient" in sql:
             return self.rows_by_level.get("area", [])
         return self.rows_by_level.get("cohort", [])
+
+
+class AthenaClient:
+    def __init__(self):
+        self.requests = []
+
+    def start_query_execution(self, **kwargs):
+        self.requests.append(kwargs)
+        return {"QueryExecutionId": "q-1"}
+
+    def get_query_execution(self, **kwargs):
+        return {"QueryExecution": {"Status": {"State": "SUCCEEDED"}}}
+
+    def get_query_results(self, **kwargs):
+        return {"ResultSet": {"Rows": []}}
+
+
+def test_athena_query_pins_result_location_when_configured() -> None:
+    client = AthenaClient()
+    AthenaPointQuery(
+        client,
+        database="tablepulse_dev_lake",
+        workgroup="tablepulse-dev-batch",
+        output_location="s3://tablepulse-lake/system/athena-query-results/",
+    ).query("SELECT 1")
+    assert client.requests[0]["ResultConfiguration"] == {
+        "OutputLocation": "s3://tablepulse-lake/system/athena-query-results/"
+    }
 
 
 def _pointer(run_id: str = "run-1"):

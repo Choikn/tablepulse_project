@@ -55,6 +55,11 @@ class CorrectionBucket:
     max_sequence: int
     delta_sum: Decimal
     count: int
+    # Keep sequence-level deltas so a settlement cutoff that falls in the
+    # middle of a five-minute bucket can retain only the post-cutoff tail.
+    # Older pickled projectors may not have this attribute; those straddling
+    # buckets are conservatively not re-based until new state is available.
+    deltas: dict[int, Decimal] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -157,12 +162,18 @@ class InventoryProjector:
                 max_sequence=sequence,
                 delta_sum=live.signed_delta,
                 count=1,
+                deltas={sequence: live.signed_delta},
             )
             return
         bucket.min_sequence = min(bucket.min_sequence, sequence)
         bucket.max_sequence = max(bucket.max_sequence, sequence)
         bucket.delta_sum += live.signed_delta
         bucket.count += 1
+        deltas = getattr(bucket, "deltas", None)
+        if deltas is None:
+            deltas = {}
+            bucket.deltas = deltas
+        deltas[sequence] = live.signed_delta
 
     def _add_consumption(self, event_time_ms: int, magnitude: Decimal) -> None:
         start = (event_time_ms // BUCKET_MS) * BUCKET_MS
@@ -185,8 +196,28 @@ class InventoryProjector:
         ingredient_id: str,
         as_of: datetime,
     ) -> InventoryStateRecord | None:
-        if message.settlement_version <= self.settlement_version:
-            return None  # 오래된 correction version -- 무시
+        # Cutoff sequence is the primary freshness boundary.  A settlement
+        # produced from a later authoritative batch/reconciliation cutoff must
+        # advance the base even when its producer version is lower (versions
+        # are only comparable within the same cutoff).  For the same cutoff,
+        # the higher revision wins; this also makes duplicate delivery
+        # idempotent.
+        if message.settled_sequence < self.settled_sequence:
+            return None  # stale cutoff -- never roll the base back
+        if (
+            message.settled_sequence == self.settled_sequence
+            and message.settlement_version <= self.settlement_version
+        ):
+            return None  # stale/equal revision at the same cutoff
+
+        # Validate legacy buckets before mutating the base.  A pre-TRE-48
+        # pickled bucket has only aggregate min/max metadata, so a straddling
+        # cutoff cannot be safely re-based without losing/double-counting its
+        # tail.
+        for bucket in self._buckets.values():
+            if bucket.min_sequence <= message.settled_sequence < bucket.max_sequence:
+                if not getattr(bucket, "deltas", None):
+                    return None
 
         self.settled_sequence = message.settled_sequence
         self.settled_quantity = message.settled_quantity
@@ -198,10 +229,31 @@ class InventoryProjector:
         for start in list(self._buckets):
             bucket = self._buckets[start]
             if bucket.min_sequence <= message.settled_sequence:
-                # 전부/일부 정산됨 -> 그 효과는 이제 base 안에 있음
+                # 전부 정산된 bucket은 base에 흡수된다.  컷오프가 bucket
+                # 중간을 가르면 post-cutoff sequence만 재구성해야 한다.
                 if bucket.max_sequence > message.settled_sequence:
-                    self.straddle_drops += 1
-                self._buckets.pop(start)
+                    deltas = getattr(bucket, "deltas", None)
+                    if not deltas:
+                        # Legacy pickled state did not retain per-sequence
+                        # deltas.  Never silently double-count or lose the
+                        # unknown tail; leave the settlement unapplied.
+                        return None
+                    retained = {
+                        seq: delta
+                        for seq, delta in deltas.items()
+                        if seq > message.settled_sequence
+                    }
+                    if not retained:
+                        self._buckets.pop(start)
+                    else:
+                        bucket.deltas = retained
+                        bucket.min_sequence = min(retained)
+                        bucket.max_sequence = max(retained)
+                        bucket.delta_sum = sum(retained.values(), start=_ZERO)
+                        bucket.count = len(retained)
+                        self.straddle_drops += 1
+                else:
+                    self._buckets.pop(start)
 
         drained = self._tracker.apply_settlement(message.settled_sequence)
         for seq in drained:

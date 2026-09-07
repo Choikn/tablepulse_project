@@ -3,7 +3,7 @@
   "identity_mode": "legacy-auto-generated",
   "source": "Managed Flink version 11 / pre-TRE-48 deployment",
   "restore_compatibility": {
-    "legacy_to_explicit_uid": "VERIFIED",
+    "legacy_to_legacy": "VERIFIED",
     "method": "PyFlink 1.20.5 MiniCluster savepoint/restore harness",
     "evidence": "stateful_restore_evidence.json",
     "control_restore": "PASS",
@@ -17,5 +17,5 @@
     {"logical_name": "menu-sales", "state_descriptors": ["menu_sales"], "key_by": "store_id+menu_id"},
     {"logical_name": "reconciliation", "state_descriptors": ["recon_acc", "recon_tracker", "recon_open_windows"], "key_by": "store_id+ingredient_id"}
   ],
-  "notes": "Legacy identity to the current explicit UID topology was verified with a real local PyFlink savepoint restore. Re-run the production-equivalent restore when a Managed Flink savepoint is available."
+  "notes": "The deployed Managed Flink snapshot uses legacy auto-generated operator identity. The runtime topology preserves that identity for state-preserving restore. A synthetic local explicit-UID migration was not used as production compatibility evidence."
 }

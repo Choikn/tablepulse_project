@@ -25,6 +25,7 @@ from backend.app.service import (
     OperationalApiError,
     OrderItemView,
     OrderView,
+    PurchaseOrderView,
     ReceiptView,
 )
 from backend.app.state import OrderStatus, PurchaseOrderStatus
@@ -376,6 +377,112 @@ class PostgresOperationalMutationService(PostgresOperationalReadService):
                 inventory.quantity,
             )
         return result
+
+    def create_demo_purchase_orders(
+        self,
+        store_id: str,
+        items: tuple[tuple[str, Decimal], ...],
+        *,
+        demo_run_id: str,
+    ) -> tuple[PurchaseOrderView, ...]:
+        """Create idempotent demo replenishment POs through the normal outbox path.
+
+        This is intentionally a narrow application-service entry point.  It does
+        not mutate inventory; callers must use ``receive_purchase_order`` to
+        produce the normal inventory-received event.
+        """
+        if not items or len({ingredient_id for ingredient_id, _ in items}) != len(
+            items
+        ):
+            raise OperationalApiError(
+                422, "INVALID_PURCHASE_ORDER_ITEMS", "items must be unique"
+            )
+        if not demo_run_id.strip():
+            raise OperationalApiError(
+                422, "INVALID_DEMO_RUN_ID", "demo_run_id is required"
+            )
+        transaction_time = self._now()
+        with self._session_factory.begin() as session:
+            self._validate_store(session, store_id)
+            existing = {
+                row.ingredient_id: row
+                for row in session.scalars(
+                    select(PurchaseOrderRecord).where(
+                        PurchaseOrderRecord.store_id == store_id,
+                        PurchaseOrderRecord.run_id == demo_run_id,
+                        PurchaseOrderRecord.ingredient_id.in_(
+                            tuple(ingredient_id for ingredient_id, _ in items)
+                        ),
+                    )
+                )
+            }
+            result: list[PurchaseOrderRecord] = []
+            new_events: list[tuple[EventEnvelope, str, str]] = []
+            for ingredient_id, quantity in items:
+                ingredient = self._ingredients.get(ingredient_id)
+                if ingredient is None:
+                    raise OperationalApiError(
+                        409,
+                        "INGREDIENT_NOT_FOUND",
+                        f"{ingredient_id} does not exist",
+                    )
+                previous = existing.get(ingredient_id)
+                if previous is not None:
+                    if previous.ordered_quantity != quantity:
+                        raise OperationalApiError(
+                            409,
+                            "DEMO_RUN_ID_REUSED",
+                            f"{demo_run_id} already used with a different quantity",
+                        )
+                    result.append(previous)
+                    continue
+                purchase_order = PurchaseOrderRecord(
+                    purchase_order_id=(
+                        f"DEMO-{sha256(f'{store_id}:{demo_run_id}:{ingredient_id}'.encode()).hexdigest()}"
+                    ),
+                    store_id=store_id,
+                    supplier_id=ingredient.supplier_id,
+                    ingredient_id=ingredient_id,
+                    ordered_quantity=quantity,
+                    unit=ingredient.unit,
+                    ordered_at=transaction_time,
+                    expected_at=transaction_time
+                    + timedelta(days=self._lead_time_days[ingredient.supplier_id]),
+                    run_id=demo_run_id,
+                    status=PurchaseOrderStatus.ORDERED.value,
+                )
+                if not self._insert_pending_purchase_order(session, purchase_order):
+                    raise OperationalApiError(
+                        409,
+                        "PURCHASE_ORDER_ALREADY_PENDING",
+                        f"{ingredient_id} already has a pending purchase order",
+                    )
+                result.append(purchase_order)
+                new_events.append(
+                    (
+                        self._purchase_order_created_event(
+                            purchase_order, transaction_time
+                        ),
+                        "PURCHASE_ORDER",
+                        purchase_order.purchase_order_id,
+                    )
+                )
+            if new_events:
+                self._queue_outbox_events(session, tuple(new_events), transaction_time)
+        return tuple(
+            PurchaseOrderView(
+                row.purchase_order_id,
+                row.supplier_id,
+                row.ingredient_id,
+                row.ordered_quantity,
+                row.unit,
+                row.ordered_at,
+                row.expected_at,
+                PurchaseOrderStatus(row.status),
+                row.received_at,
+            )
+            for row in result
+        )
 
     def _active_store_menu(self, store_id: str, menu_id: str) -> StoreMenu:
         for store_menu in self._master_data.store_menus:

@@ -22,6 +22,12 @@ variable "environment" {
   default     = "dev"
 }
 
+variable "demo_operations_enabled" {
+  description = "Enable guarded synthetic replenishment operations in non-production"
+  type        = bool
+  default     = false
+}
+
 variable "backend_image_tag" {
   description = "Backend와 Outbox Worker task definition에 사용할 immutable ECR tag"
   type        = string

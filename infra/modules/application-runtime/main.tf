@@ -9,6 +9,8 @@ locals {
   ]
   decision_environment = concat(local.common_environment, [
     { name = "DECISION_API_ENABLED", value = "true" },
+    { name = "DEMO_OPERATIONS_ENABLED", value = tostring(var.demo_operations_enabled) },
+    { name = "ENVIRONMENT", value = var.environment },
     { name = "LAKE_BUCKET_NAME", value = var.lake_bucket_name },
     { name = "ATHENA_DATABASE_NAME", value = var.athena_database_name },
     { name = "ATHENA_WORKGROUP_NAME", value = var.athena_workgroup_name },
@@ -162,6 +164,32 @@ data "aws_iam_policy_document" "backend_decision_read" {
     resources = [
       "arn:${data.aws_partition.current.partition}:athena:${var.aws_region}:${data.aws_caller_identity.current.account_id}:workgroup/${var.athena_workgroup_name}",
     ]
+  }
+
+  statement {
+    sid       = "AthenaQueryResultsBucket"
+    effect    = "Allow"
+    actions   = ["s3:GetBucketLocation", "s3:GetBucketAcl"]
+    resources = [var.lake_bucket_arn]
+  }
+
+  statement {
+    sid       = "ListAthenaQueryResults"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket", "s3:ListBucketMultipartUploads"]
+    resources = [var.lake_bucket_arn]
+  }
+
+  statement {
+    sid    = "AthenaQueryResultsObjects"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:AbortMultipartUpload",
+      "s3:ListMultipartUploadParts",
+    ]
+    resources = ["${var.lake_bucket_arn}/system/athena-query-results/*"]
   }
 }
 

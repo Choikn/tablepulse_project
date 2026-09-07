@@ -69,6 +69,7 @@ module "application_runtime" {
 
   project_name                    = var.project_name
   environment                     = var.environment
+  demo_operations_enabled         = var.demo_operations_enabled
   aws_region                      = var.aws_region
   vpc_id                          = data.terraform_remote_state.foundation.outputs.vpc_id
   public_subnet_ids               = data.terraform_remote_state.foundation.outputs.public_subnet_ids

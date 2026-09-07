@@ -97,7 +97,7 @@ def test_stale_settlement_version_is_ignored() -> None:
     before = proj.current_quantity_projection()
 
     ignored = proj.apply_settlement(
-        _settlement(version=3, sequence=99, quantity="0.00"),
+        _settlement(version=3, sequence=44, quantity="0.00"),
         store_id="STORE-001",
         ingredient_id="ING-001",
         as_of=_as_of(60),
@@ -107,6 +107,112 @@ def test_stale_settlement_version_is_ignored() -> None:
     assert proj.settlement_version == 7
     assert proj.settled_sequence == 45
     assert proj.current_quantity_projection() == before
+
+
+def test_stale_cutoff_is_ignored_even_when_revision_is_higher() -> None:
+    proj = InventoryProjector()
+    proj.apply_settlement(
+        _settlement(version=2, sequence=100, quantity="50"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(),
+    )
+    _consume(proj, 101, "3", ms=T0_MS)
+    before = proj.current_quantity_projection()
+
+    ignored = proj.apply_settlement(
+        _settlement(version=99, sequence=90, quantity="999"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(1),
+    )
+
+    assert ignored is None
+    assert proj.settled_sequence == 100
+    assert proj.settlement_version == 2
+    assert proj.current_quantity_projection() == before
+
+
+def test_newer_cutoff_advances_even_when_revision_is_lower() -> None:
+    proj = InventoryProjector()
+    proj.apply_settlement(
+        _settlement(version=9, sequence=100, quantity="50"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(),
+    )
+    _consume(proj, 101, "3", ms=T0_MS)
+    _consume(proj, 102, "2", ms=T0_MS + 1000)
+    _receive(proj, 103, "10", ms=T0_MS + 2000)
+    assert proj.current_quantity_projection() == Decimal("55")
+
+    snap = proj.apply_settlement(
+        _settlement(version=1, sequence=102, quantity="45"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(1),
+    )
+
+    assert snap is not None
+    assert snap.settled_sequence == 102
+    assert snap.settlement_version == 1
+    # seq 101/102 are absorbed; only seq 103 (+10) remains as live tail.
+    assert snap.current_quantity_projection == Decimal("55")
+
+
+def test_same_cutoff_higher_revision_replaces_base() -> None:
+    proj = InventoryProjector()
+    proj.apply_settlement(
+        _settlement(version=1, sequence=100, quantity="50"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(),
+    )
+    snap = proj.apply_settlement(
+        _settlement(version=2, sequence=100, quantity="52"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(1),
+    )
+    assert snap is not None
+    assert snap.settled_quantity == Decimal("52")
+    assert snap.settlement_version == 2
+
+
+def test_same_cutoff_lower_revision_is_ignored() -> None:
+    proj = InventoryProjector()
+    proj.apply_settlement(
+        _settlement(version=2, sequence=100, quantity="52"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(),
+    )
+    ignored = proj.apply_settlement(
+        _settlement(version=1, sequence=100, quantity="50"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(1),
+    )
+    assert ignored is None
+    assert proj.settled_quantity == Decimal("52")
+
+
+def test_settlement_after_live_tail_preserves_post_cutoff_delta() -> None:
+    proj = InventoryProjector()
+    _consume(proj, 101, "3", ms=T0_MS)
+    _consume(proj, 102, "2", ms=T0_MS + 1000)
+    _receive(proj, 103, "10", ms=T0_MS + 2000)
+
+    snap = proj.apply_settlement(
+        _settlement(version=1, sequence=100, quantity="50"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(),
+    )
+
+    assert snap is not None
+    assert snap.current_quantity_projection == Decimal("55")
+    assert snap.settled_sequence == 100
 
 
 def test_settled_buckets_are_dropped_and_base_advances() -> None:

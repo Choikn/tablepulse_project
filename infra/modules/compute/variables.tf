@@ -41,3 +41,23 @@ variable "athena_workgroup_name" {
   description = "Athena WorkGroup used by Periodic Gold"
   type        = string
 }
+
+variable "realtime_table_arn" {
+  description = "Existing DynamoDB realtime serving table ARN for Gold materialization"
+  type        = string
+}
+
+variable "realtime_table_name" {
+  description = "Existing DynamoDB realtime serving table name"
+  type        = string
+}
+
+variable "settlement_stream_arn" {
+  description = "Existing Kinesis stream used for authoritative inventory settlement messages"
+  type        = string
+}
+
+variable "settlement_stream_name" {
+  description = "Existing Kinesis settlement stream name"
+  type        = string
+}

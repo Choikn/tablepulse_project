@@ -321,7 +321,32 @@ LEFT JOIN {_table_name(database_name, "tre45_reference_store")} r
   ON r.store_id = f.store_id
 LEFT JOIN {_table_name(database_name, "tre45_reference_area")} a
   ON a.area_id = r.area_id
-WHERE r.store_id IS NULL OR a.area_id IS NULL"""
+    WHERE r.store_id IS NULL OR a.area_id IS NULL"""
+
+
+def periodic_inventory_settlement_query(
+    *, database: str, as_of: str, history_window_days: int = 84
+) -> str:
+    """Return Bronze/Silver inventory snapshots for periodic settlements.
+
+    The Silver movement fact preserves the event's absolute
+    ``remaining_quantity`` and business sequence.  The caller applies the
+    safe-contiguous-cutoff rule; this query deliberately does not invent a
+    quantity by summing deltas.
+    """
+    database_name = _identifier(database, "database")
+    start = _sql_literal(_window_start(as_of, history_window_days))
+    end = _sql_literal(as_of)
+    return f"""SELECT
+  store_id,
+  ingredient_id,
+  CAST(inventory_sequence AS varchar) AS inventory_sequence,
+  event_id,
+  CAST(remaining_quantity AS varchar) AS remaining_quantity
+FROM {_table_name(database_name, "fact_inventory_movement")}
+WHERE occurred_at >= from_iso8601_timestamp('{start}')
+  AND occurred_at < from_iso8601_timestamp('{end}')
+ORDER BY store_id, ingredient_id, inventory_sequence"""
 
 
 def _source_ctes(

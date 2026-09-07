@@ -35,6 +35,74 @@ def classify(
         ]
     if baseline.get("identity_mode") == "legacy-auto-generated":
         verification = baseline.get("restore_compatibility", {})
+        current_mode = current.get("identity_mode", "explicit-uid")
+        if current_mode == "legacy-auto-generated":
+            old = {item["logical_name"]: item for item in baseline.get("operators", [])}
+            if not old:
+                return [
+                    {
+                        "classification": Compatibility.UNKNOWN,
+                        "reason": "legacy topology contract is incomplete",
+                    }
+                ]
+            existing_explicit = any(
+                item.get("uid") is not None and item["logical_name"] in old
+                for item in current.get("operators", [])
+            )
+            if existing_explicit:
+                if verification.get("legacy_to_explicit_uid") != "VERIFIED":
+                    return [
+                        {
+                            "classification": Compatibility.UNKNOWN,
+                            "reason": "legacy to explicit UID restore is not verified",
+                        }
+                    ]
+            findings: list[dict[str, str]] = []
+            for item in current.get("operators", []):
+                previous = old.get(item["logical_name"])
+                if previous is None:
+                    findings.append(
+                        {
+                            "operator": item["logical_name"],
+                            "classification": Compatibility.SAFE_STATEFUL_ADDITION,
+                        }
+                    )
+                elif previous.get("state_descriptors") != item.get("state_descriptors"):
+                    findings.append(
+                        {
+                            "operator": item["logical_name"],
+                            "classification": Compatibility.STATE_MIGRATION_REQUIRED,
+                            "reason": "state descriptor changed",
+                        }
+                    )
+                elif previous.get("key_by") != item.get("key_by"):
+                    findings.append(
+                        {
+                            "operator": item["logical_name"],
+                            "classification": Compatibility.STATE_MIGRATION_REQUIRED,
+                            "reason": "keyBy changed",
+                        }
+                    )
+                else:
+                    findings.append(
+                        {
+                            "operator": item["logical_name"],
+                            "classification": Compatibility.SAFE_STATEFUL_MIGRATION,
+                            "reason": "legacy topology identity preserved",
+                        }
+                    )
+            removed = set(old) - {
+                item["logical_name"] for item in current.get("operators", [])
+            }
+            findings.extend(
+                {
+                    "operator": name,
+                    "classification": Compatibility.STATE_MIGRATION_REQUIRED,
+                    "reason": "stateful operator removed",
+                }
+                for name in sorted(removed)
+            )
+            return findings
         if verification.get("legacy_to_explicit_uid") != "VERIFIED":
             return [
                 {
@@ -141,9 +209,7 @@ def classify(
                     "classification": Compatibility.SAFE_STATELESS_CHANGE,
                 }
             )
-    removed = set(old) - {
-        item["logical_name"] for item in current.get("operators", [])
-    }
+    removed = set(old) - {item["logical_name"] for item in current.get("operators", [])}
     findings.extend(
         {
             "operator": name,

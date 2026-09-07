@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 
 from backend.app.state import OrderStatus, PurchaseOrderStatus
 from pydantic import BaseModel, Field
@@ -119,6 +120,23 @@ class PurchaseOrderResponse(BaseModel):
 
 class PurchaseOrdersResponse(BaseModel):
     store_id: str
+    purchase_orders: list[PurchaseOrderResponse]
+
+
+class DemoPurchaseOrderItemRequest(BaseModel):
+    ingredient_id: str = Field(min_length=1, max_length=255)
+    quantity: Decimal = Field(gt=0)
+
+
+class DemoPurchaseOrderRequest(BaseModel):
+    """Dev/demo-only replenishment request; never enabled by default."""
+
+    demo_run_id: str = Field(min_length=1, max_length=255)
+    items: list[DemoPurchaseOrderItemRequest] = Field(min_length=1)
+
+
+class DemoPurchaseOrderResponse(BaseModel):
+    demo_run_id: str
     purchase_orders: list[PurchaseOrderResponse]
 
 

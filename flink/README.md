@@ -76,7 +76,7 @@ SHA-256 metadata를 검증하고 덮어쓰지 않는다. Terraform plan에 Flink
 
 ## Stateful restore compatibility (TRE-48)
 
-Stateful operator UID와 descriptor 계약은 `stateful_topology.json`에 있다.
+Stateful operator identity와 descriptor 계약은 `stateful_topology.json`에 있다.
 배포 전 gate는 다음 명령으로 실행한다.
 
 ```bash
@@ -84,13 +84,14 @@ uv run python scripts/check_state_compatibility.py \\
   --baseline stateful_topology_baseline.json
 ```
 
-baseline은 explicit UID 도입 전 Managed Flink version 11의 legacy
-auto-generated identity를 표시한다. TRE-48 전용 Python 3.11/PyFlink
-1.20.5 MiniCluster harness에서 legacy savepoint를 만들고 Legacy→Legacy 및
-Legacy→explicit-UID restore를 모두 검증했다. 이 증거가
-`stateful_topology_baseline.json`의 `restore_compatibility`에 기록되어 있을
-때만 gate가 UID migration을 허용한다. `SKIP_RESTORE_FROM_SNAPSHOT`, state
-삭제, DynamoDB 초기화는 이 gate가 자동으로 선택하지 않는다.
+baseline과 현재 production topology는 Managed Flink version 11의 legacy
+auto-generated identity를 보존한다. 실제 AWS snapshot은 explicit UID graph와
+매핑되지 않았으므로 runtime operator에는 explicit UID를 추가하지 않는다.
+Python 3.11/PyFlink 1.20.5 MiniCluster의 Legacy→Legacy restore와 AWS
+state-preserving restore가 이 경계를 검증한다. explicit UID migration은 별도
+실제 production savepoint 증거 없이는 gate가 허용하지 않는다.
+`SKIP_RESTORE_FROM_SNAPSHOT`, state 삭제, DynamoDB 초기화는 이 gate가 자동으로
+선택하지 않는다.
 
 `tests/test_restore_compatibility.py`는 동일/정적 변경/UID 변경/descriptor
 변경/unknown baseline 및 검증된 legacy migration 분류를 검증한다.
@@ -102,7 +103,8 @@ Legacy→explicit-UID restore를 모두 검증했다. 이 증거가
 1. 정규화된 `order_created` JSON을 `<project>-restaurant-events` 스트림으로 전송 (`aws kinesis put-record ...`) → `<project>-realtime` 테이블에 데이터 생성 확인 (PK `STORE#<id>` / SK `SALES`, `MENU#<menu_id>`).
 2. **동일한** 레코드를 재전송 → 집계 카운트가 변하지 않아야 함 (`event_id` 기반 멱등 중복 제거 동작 확인).
 3. `<project>-settlement-events` 스트림으로 `inventory_settlement` 제어 메시지 전송 → 같은 `inventory_realtime_state` 아이템(PK `STORE#<id>` / SK `INGREDIENT#<id>`)에서 `current_quantity_projection == settled_quantity + 컷오프 이후 실시간 delta` 수식 일치 + `settlement_version` 갱신 확인 (settlement 값은 이 아이템에 embed됨).
-4. 더 낮은 `settlement_version`을 가진 과거 정산 메시지 전송 → 무시(Drop)되어야 함.
+4. 더 낮은 cutoff `settled_sequence`의 과거 정산 메시지 전송 → 무시(Drop).
+   같은 cutoff에서는 더 낮거나 같은 `settlement_version`만 무시한다.
 5. `RESTORE_FROM_LATEST_SNAPSHOT` 옵션으로 애플리케이션 재시작 트리거 → 서빙 테이블의 연속성이 깨지지 않고 유지되는지 확인.
 
 ## 정산 제어 메시지 규격 (Settlement control message)

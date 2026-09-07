@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from collections import defaultdict
 from datetime import UTC, datetime
 
 import boto3
@@ -13,6 +14,7 @@ from backend.app.gold_baseline_sql import (
     build_baseline_ctas,
     build_hq_store_daily_ctas,
     hq_validation_queries,
+    periodic_inventory_settlement_query,
     periodic_reference_coverage_query,
     reference_table_queries,
     validation_queries,
@@ -24,6 +26,12 @@ from backend.app.gold_runner import (
     generated_run_id,
     run_manifest_key,
 )
+from backend.app.gold_serving_materialization import (
+    GoldServingMaterializer,
+    daily_sales_query,
+    resolved_baseline_query,
+)
+from backend.app.periodic_settlement import compute_settlement
 
 
 class AthenaQueryRunner:
@@ -39,9 +47,9 @@ class AthenaQueryRunner:
             WorkGroup=self.workgroup,
         )["QueryExecutionId"]
         while True:
-            execution = self.client.get_query_execution(
-                QueryExecutionId=query_id
-            )["QueryExecution"]
+            execution = self.client.get_query_execution(QueryExecutionId=query_id)[
+                "QueryExecution"
+            ]
             state = execution["Status"]["State"]
             if state == "SUCCEEDED":
                 return query_id
@@ -50,10 +58,28 @@ class AthenaQueryRunner:
             time.sleep(1)
 
     def scalar(self, query_id: str) -> int:
-        rows = self.client.get_query_results(
-            QueryExecutionId=query_id, MaxResults=2
-        )["ResultSet"]["Rows"]
+        rows = self.client.get_query_results(QueryExecutionId=query_id, MaxResults=2)[
+            "ResultSet"
+        ]["Rows"]
         return int(rows[1]["Data"][0].get("VarCharValue", "0")) if len(rows) > 1 else 0
+
+    def rows(self, query_id: str) -> list[dict[str, str | None]]:
+        result: list[dict[str, str | None]] = []
+        header: list[str] = []
+        paginator = self.client.get_paginator("get_query_results")
+        for page in paginator.paginate(QueryExecutionId=query_id):
+            for row in page.get("ResultSet", {}).get("Rows", []):
+                values = [item.get("VarCharValue") for item in row.get("Data", [])]
+                if not header:
+                    header = [str(value) for value in values]
+                    continue
+                if values == header:
+                    continue
+                result.append(dict(zip(header, values, strict=False)))
+        return result
+
+    def query_rows(self, sql: str) -> list[dict[str, str | None]]:
+        return self.rows(self.execute(sql))
 
 
 class S3PublicationStore:
@@ -107,6 +133,10 @@ def run_periodic_gold(
     region: str | None = None,
     athena_client=None,
     s3_client=None,
+    dynamodb_client=None,
+    realtime_table_name: str | None = None,
+    kinesis_client=None,
+    settlement_stream_name: str | None = None,
 ) -> dict[str, object]:
     """Execute one Periodic Gold run for CLI and Lambda callers."""
     run = PeriodicGoldRun(
@@ -154,7 +184,9 @@ def run_periodic_gold(
         datasets: dict[str, object] = {}
         for spec in BASELINE_SPECS:
             table = candidate_table_name(spec.dataset, run.processing_run_id)
-            location = f"s3://{bucket}/gold/{spec.dataset}/runs/{run.processing_run_id}/"
+            location = (
+                f"s3://{bucket}/gold/{spec.dataset}/runs/{run.processing_run_id}/"
+            )
             athena.execute(f"DROP TABLE IF EXISTS {database}.{table}")
             publication.delete_prefix(
                 f"gold/{spec.dataset}/runs/{run.processing_run_id}/"
@@ -205,9 +237,7 @@ def run_periodic_gold(
             "candidate_location": hq_location,
             "ctas_query_execution_id": hq_id,
         }
-        for name, sql in hq_validation_queries(
-            database=database, table_name=hq_table
-        ):
+        for name, sql in hq_validation_queries(database=database, table_name=hq_table):
             value = athena.scalar(athena.execute(sql))
             hq_evidence[name.split(":", 1)[1]] = value
             if name.endswith("row_count") and value == 0:
@@ -220,6 +250,104 @@ def run_periodic_gold(
         previous_current = publication.read_current()
         manifest["previous_current"] = previous_current
         publication.write_json("gold/current.json", current_pointer(bucket, run))
+        manifest["phase"] = "MATERIALIZE"
+        if dynamodb_client is not None and realtime_table_name:
+            materializer = GoldServingMaterializer(
+                dynamodb_client, table_name=realtime_table_name
+            )
+            baseline_rows = athena.query_rows(
+                resolved_baseline_query(
+                    database=database, processing_run_id=run.processing_run_id
+                )
+            )
+            daily_rows = athena.query_rows(
+                daily_sales_query(
+                    database=database, processing_run_id=run.processing_run_id
+                )
+            )
+            materializer.materialize(
+                baseline_rows,
+                processing_run_id=run.processing_run_id,
+                gold_as_of=run.as_of,
+                daily_rows=daily_rows,
+            )
+        # Inventory current state is never written directly by Batch.  Emit
+        # only authoritative settlement messages; Flink remains the sole
+        # writer of the realtime inventory projection.
+        if (
+            dynamodb_client is not None
+            and realtime_table_name
+            and kinesis_client is not None
+            and settlement_stream_name
+        ):
+            manifest["phase"] = "SETTLEMENT"
+            movement_rows = athena.query_rows(
+                periodic_inventory_settlement_query(
+                    database=database,
+                    as_of=run.as_of.isoformat(),
+                    history_window_days=run.history_window_days,
+                )
+            )
+            grouped: dict[tuple[str, str], list[dict[str, str | None]]] = defaultdict(
+                list
+            )
+            for row in movement_rows:
+                store_id = row.get("store_id")
+                ingredient_id = row.get("ingredient_id")
+                if store_id and ingredient_id:
+                    grouped[(store_id, ingredient_id)].append(row)
+            payloads: list[dict[str, object]] = []
+            for (store_id, ingredient_id), rows in grouped.items():
+                current = dynamodb_client.get_item(
+                    TableName=realtime_table_name,
+                    Key={
+                        "PK": {"S": f"STORE#{store_id}"},
+                        "SK": {"S": f"INGREDIENT#{ingredient_id}"},
+                    },
+                    ProjectionExpression="settled_sequence, settlement_version",
+                ).get("Item", {})
+                current_sequence = int(current.get("settled_sequence", {}).get("N", 0))
+                current_version = int(current.get("settlement_version", {}).get("N", 0))
+                settlement = compute_settlement(
+                    rows,
+                    current_settled_sequence=current_sequence,
+                    current_settlement_version=current_version,
+                    store_id=store_id,
+                    ingredient_id=ingredient_id,
+                )
+                if settlement is None:
+                    continue
+                payload = {
+                    "message_type": "inventory_settlement",
+                    "store_id": settlement.store_id,
+                    "ingredient_id": settlement.ingredient_id,
+                    "settled_sequence": settlement.settled_sequence,
+                    "settled_quantity": format(settlement.settled_quantity, "f"),
+                    "settlement_version": settlement.settlement_version,
+                    "settled_at": datetime.now(UTC).isoformat(),
+                    "reconciliation_run_id": run.processing_run_id,
+                    "settlement_source": "PERIODIC_BATCH",
+                }
+                payloads.append(payload)
+            if payloads:
+                response = kinesis_client.put_records(
+                    StreamName=settlement_stream_name,
+                    Records=[
+                        {
+                            "PartitionKey": (
+                                f"{item['store_id']}#{item['ingredient_id']}"
+                            ),
+                            "Data": json.dumps(item).encode("utf-8"),
+                        }
+                        for item in payloads
+                    ],
+                )
+                failed = int(response.get("FailedRecordCount", 0))
+                if failed:
+                    raise RuntimeError(
+                        f"periodic settlement publish failed: {failed}/{len(payloads)}"
+                    )
+            manifest["inventory_settlements_published"] = len(payloads)
         manifest["phase"] = "VERIFY"
         current = publication.read_current()
         if current != current_pointer(bucket, run):
@@ -230,7 +358,10 @@ def run_periodic_gold(
         save_manifest()
         return manifest
     except Exception as error:
-        if manifest.get("phase") == "VERIFY" and previous_current is not None:
+        if (
+            manifest.get("phase") in {"MATERIALIZE", "SETTLEMENT", "VERIFY"}
+            and previous_current is not None
+        ):
             publication.write_json("gold/current.json", previous_current)
             manifest["rollback"] = "previous_current_restored"
         manifest["status"] = "FAILED"

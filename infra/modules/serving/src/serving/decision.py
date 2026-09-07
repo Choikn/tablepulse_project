@@ -1,8 +1,9 @@
-"""Decision Layer v1 계산 (``docs/data-processing/05-decision-serving.md``).
+"""Dashboard decision projection (``docs/data-processing/05-decision-serving.md``).
 
-Flink realtime primitive만으로 계산한다 (Gold baseline 미연동 → ``REALTIME_ONLY``:
-``forecast_rate = recent_rate``). config 값(리드타임/버퍼/커버리지)은 reference
-JSON에서 읽는다.
+Inventory current quantity is read only from Flink's DynamoDB projection.
+Materialized Gold rows provide an optional historical forecast signal and
+provenance; they are never used to reconstruct or overwrite current quantity.
+Operational config (lead time/buffer/coverage) is read from the reference JSON.
 
 settlement 없는 재료(``settlement_version == 0``)는
 ``current_quantity_projection`` 이 상대값(합류 후 delta)이므로 절대 재고로
@@ -13,8 +14,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 _ZERO = Decimal("0")
+_KST = ZoneInfo("Asia/Seoul")
 
 _DEFAULT_CONFIG = {
     "default_lead_time_hours": 24,
@@ -61,7 +64,7 @@ def _risk(
 
 
 def compute_ingredient(
-    inv: dict, reference: dict, now: datetime
+    inv: dict, reference: dict, now: datetime, baseline: dict | None = None
 ) -> dict:
     cfg = {**_DEFAULT_CONFIG, **reference.get("config", {})}
     meta = reference.get("ingredients", {}).get(inv["ingredient_id"], {})
@@ -74,9 +77,18 @@ def compute_ingredient(
     target_cov_h = _dec(cfg["target_coverage_hours"], "48")
 
     # recent_consumption_quantity_1h 는 최근 1시간 소비량 합 → 그대로 시간당 rate
-    rate = inv.get("recent_consumption_quantity_1h")
-    forecast_ready = rate is not None
-    forecast_rate = rate if rate is not None else _ZERO
+    recent_rate = inv.get("recent_consumption_quantity_1h")
+    baseline_rate = (baseline or {}).get("baseline_rate")
+    if recent_rate is not None and baseline_rate is not None:
+        forecast_rate = (recent_rate + baseline_rate) / Decimal("2")
+        forecast_method = "baseline_blend"
+    elif baseline_rate is not None:
+        forecast_rate = baseline_rate
+        forecast_method = "baseline_only"
+    else:
+        forecast_rate = recent_rate if recent_rate is not None else _ZERO
+        forecast_method = "realtime_only"
+    forecast_ready = recent_rate is not None or baseline_rate is not None
 
     # current_quantity_projection의 근거:
     #   settled     = Settlement이 Bronze 대조로 확정한 절대값
@@ -114,7 +126,12 @@ def compute_ingredient(
         "data_quality": data_quality,
         "current_quantity": _f(current_qty),
         "consumption_rate_per_hour": _f(forecast_rate) if forecast_ready else None,
-        "recent_consumption_quantity_1h": _f(rate),
+        "recent_consumption_quantity_1h": _f(recent_rate),
+        "historical_baseline_rate": _f(baseline_rate),
+        "baseline_source": (baseline or {}).get("baseline_source") or "REALTIME_ONLY",
+        "forecast_method": forecast_method,
+        "baseline_updated_at": (baseline or {}).get("baseline_updated_at"),
+        "processing_run_id": (baseline or {}).get("processing_run_id"),
         "expected_depletion_at": _iso(depletion_at),
         "last_receipt_at": inv["last_receipt_at"],
         "stockout_risk": risk,
@@ -142,8 +159,21 @@ def build_dashboard(
     ing_ref = reference.get("ingredients", {})
     menu_ref = reference.get("menus", {})
 
+    local_now = now.astimezone(_KST)
+    baseline_map = parsed.get("baselines", {})
     ingredients = [
-        compute_ingredient(inv, reference, now)
+        compute_ingredient(
+            inv,
+            reference,
+            now,
+            baseline_map.get(
+                (
+                    inv["ingredient_id"],
+                    local_now.isoweekday(),
+                    local_now.hour,
+                )
+            ),
+        )
         for inv in parsed["inventory"]
         if inv["ingredient_id"]
     ]

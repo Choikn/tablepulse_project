@@ -153,7 +153,7 @@ def test_inventory_and_settlement_end_to_end() -> None:
     assert inv["current_quantity_projection"] == Decimal("4600.00")
 
     # 오래된 settlement version은 end-to-end로 무시된다
-    assert pipe.process_settlement(_bytes(_settlement(1, 99, "0.00"))) == []
+    assert pipe.process_settlement(_bytes(_settlement(1, 42, "0.00"))) == []
     inv = sink.item(*inv_key)
     assert inv["current_quantity_projection"] == Decimal("4600.00")
 

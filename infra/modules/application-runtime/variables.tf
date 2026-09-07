@@ -6,6 +6,12 @@ variable "environment" {
   type = string
 }
 
+variable "demo_operations_enabled" {
+  description = "Enable guarded synthetic replenishment operations (dev/demo only)"
+  type        = bool
+  default     = false
+}
+
 variable "aws_region" {
   type = string
 }

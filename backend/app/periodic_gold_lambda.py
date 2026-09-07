@@ -143,6 +143,14 @@ def _run_periodic_gold_invocation(event: dict | None, context) -> dict[str, obje
     region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
     bucket = _required_env("LAKE_BUCKET_NAME")
     s3 = boto3.client("s3", region_name=region)
+    realtime_table_name = os.environ.get("REALTIME_TABLE_NAME")
+    settlement_stream_name = os.environ.get("SETTLEMENT_STREAM_NAME")
+    dynamodb = (
+        boto3.client("dynamodb", region_name=region) if realtime_table_name else None
+    )
+    kinesis = (
+        boto3.client("kinesis", region_name=region) if settlement_stream_name else None
+    )
     reference_snapshot_id = payload.get("reference_snapshot_id")
     if not reference_snapshot_id:
         reference_snapshot_id = _resolve_latest_reference_snapshot(s3, bucket)
@@ -161,6 +169,10 @@ def _run_periodic_gold_invocation(event: dict | None, context) -> dict[str, obje
         history_window_days=history_window_days,
         region=region,
         s3_client=s3,
+        dynamodb_client=dynamodb,
+        realtime_table_name=realtime_table_name,
+        kinesis_client=kinesis,
+        settlement_stream_name=settlement_stream_name,
     )
     return {
         "target_date": target_date.isoformat(),

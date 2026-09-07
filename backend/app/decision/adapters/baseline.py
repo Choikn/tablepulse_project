@@ -24,18 +24,33 @@ class BaselineAdapterError(RuntimeError):
 
 
 class AthenaPointQuery:
-    def __init__(self, client, *, database: str, workgroup: str) -> None:
+    def __init__(
+        self,
+        client,
+        *,
+        database: str,
+        workgroup: str,
+        output_location: str | None = None,
+    ) -> None:
         if not _IDENTIFIER.fullmatch(database):
             raise ValueError("invalid Athena database identifier")
         self._client = client
         self.database = database
         self._workgroup = workgroup
+        self._output_location = output_location
 
     def query(self, sql: str) -> list[dict[str, str | None]]:
+        request = {
+            "QueryString": sql,
+            "QueryExecutionContext": {"Database": self.database},
+            "WorkGroup": self._workgroup,
+        }
+        if self._output_location:
+            request["ResultConfiguration"] = {
+                "OutputLocation": self._output_location,
+            }
         query_id = self._client.start_query_execution(
-            QueryString=sql,
-            QueryExecutionContext={"Database": self.database},
-            WorkGroup=self._workgroup,
+            **request,
         )["QueryExecutionId"]
         while True:
             execution = self._client.get_query_execution(QueryExecutionId=query_id)[

@@ -28,7 +28,14 @@ def _s(v: dict | None) -> str | None:
 
 
 def parse_store_items(items: list[dict]) -> dict:
-    out: dict = {"inventory": [], "sales": None, "menus": []}
+    out: dict = {
+        "inventory": [],
+        "sales": None,
+        "menus": [],
+        "baselines": {},
+        "gold_pointer": None,
+        "batch_sales": [],
+    }
     for it in items:
         dataset = _s(it.get("dataset"))
         if dataset == "inventory_realtime_state":
@@ -65,4 +72,45 @@ def parse_store_items(items: list[dict]) -> dict:
                     "today_sales_amount": _int(it.get("today_sales_amount")),
                 }
             )
+        elif dataset == "gold_serving_pointer":
+            out["gold_pointer"] = {
+                "processing_run_id": _s(it.get("processing_run_id")),
+                "gold_as_of": _s(it.get("gold_as_of")),
+            }
+        elif dataset == "gold_ingredient_baseline":
+            key = (
+                _s(it.get("ingredient_id")),
+                _int(it.get("day_of_week")),
+                _int(it.get("hour_of_day")),
+            )
+            out["baselines"][key] = {
+                "baseline_rate": _n(it.get("baseline_rate")),
+                "baseline_source": _s(it.get("baseline_source")),
+                "baseline_sample_days": _int(it.get("baseline_sample_days")),
+                "baseline_observation_count": _int(
+                    it.get("baseline_observation_count")
+                ),
+                "baseline_updated_at": _s(it.get("baseline_updated_at")),
+                "processing_run_id": _s(it.get("processing_run_id")),
+                "gold_as_of": _s(it.get("gold_as_of")),
+            }
+        elif dataset == "batch_store_daily_performance":
+            out["batch_sales"].append(
+                {
+                    "business_date": _s(it.get("business_date")),
+                    "order_count": _int(it.get("order_count")),
+                    "sales_amount": _n(it.get("sales_amount")),
+                    "menu_quantity_sold": _int(it.get("menu_quantity_sold")),
+                    "processing_run_id": _s(it.get("processing_run_id")),
+                }
+            )
+    pointer_run = (out.get("gold_pointer") or {}).get("processing_run_id")
+    if pointer_run:
+        out["baselines"] = {
+            key: value
+            for key, value in out["baselines"].items()
+            if value.get("processing_run_id") == pointer_run
+        }
+    else:
+        out["baselines"] = {}
     return out

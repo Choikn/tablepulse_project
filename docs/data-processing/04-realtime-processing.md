@@ -36,6 +36,13 @@ DynamoDB는 Event History가 아니라 현재 Read Model이다. Event History와
 
 Reconciliation Job은 DynamoDB를 직접 수정하지 않는다. mismatch가 확인되면 Bronze를 targeted recalculation하여 Settlement Event를 발행하고 Flink가 같은 keyed state에 적용한다. 따라서 `inventory_realtime_state`의 writer는 Flink 하나로 유지한다.
 
+Periodic Gold도 inventory current row를 직접 쓰지 않는다. Gold/Silver의
+`fact_inventory_movement`에서 safe contiguous cutoff `N`과 해당 이벤트의
+authoritative `remaining_quantity` `Q(N)`을 계산한 뒤, 동일한 Settlement Kinesis
+계약으로 `inventory_settlement`을 발행한다. Flink가 이를 적용한 후
+`current_quantity_projection = Q(N) + Σ(delta(sequence > N))`을 계산하며,
+Dashboard와 Decision API는 이 DynamoDB projection만 읽는다.
+
 ## 2. `inventory_realtime_state`
 
 Grain:
@@ -400,8 +407,16 @@ last_receipt_at
 
 ### 오래된 Settlement
 
+Cutoff sequence가 최신성의 1차 기준이고, version은 같은 cutoff의 correction
+revision에만 비교한다.
+
 ```text
-incoming settlement_version < current settlement_version
+incoming settled_sequence < current settled_sequence
+→ ignore
+incoming settled_sequence > current settled_sequence
+→ apply (version 값과 무관)
+incoming settled_sequence == current settled_sequence
+  and incoming settlement_version <= current settlement_version
 → ignore
 ```
 
@@ -547,15 +562,16 @@ Forecast, Stockout Risk, Reorder Recommendation은 Flink가 아니라 Decision S
 ## 18. Stateful deployment contract (TRE-48)
 
 Flink의 keyed state는 `flink/stateful_topology.json`에 기록된 logical name,
-stable UID, `key_by`, state descriptor 이름을 계약으로 사용한다. 해당 값의
+operator identity, `key_by`, state descriptor 이름을 계약으로 사용한다. 해당 값의
 변경·삭제·불명확한 추가는 자동 배포하지 않고 state migration 검토 대상으로
 분류한다. CD는 이 계약 검증을 bundle 업로드와 Terraform apply보다 먼저
 실행한다.
 
 현재 운영 snapshot은 TRE-25~TRE-34 시절의 자동 생성 operator identity를
-사용한다. TRE-48 전용 Python 3.11/PyFlink 1.20.5 MiniCluster에서 legacy
-savepoint를 생성하고 Legacy→Legacy 및 Legacy→explicit-UID restore를
-검증했으며, 그 결과는 `flink/stateful_topology_baseline.json`에 기록한다.
+사용한다. TRE-48 전용 Python 3.11/PyFlink 1.20.5 MiniCluster의 Legacy→Legacy
+restore와 Managed Flink state-preserving restore를 검증했으며, 그 결과는
+`flink/stateful_topology_baseline.json`에 기록한다. explicit UID 전환은 실제
+production savepoint와의 별도 migration 증거 없이는 적용하지 않는다.
 descriptor/key 변경은 여전히 state migration 대상으로 분류한다. 검증되지
 않은 legacy migration 또는 state reset이 필요한 경우에는 TRE-29/TRE-30
 recovery 절차와 명시적인 safe sequence cutoff가 선행되어야 한다.
