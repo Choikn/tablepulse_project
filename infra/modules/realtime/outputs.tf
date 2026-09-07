@@ -27,3 +27,12 @@ output "flink_application_arn" {
 output "flink_service_role_arn" {
   value = aws_iam_role.flink.arn
 }
+
+output "flink_events_efo_consumer_name" {
+  description = "Flink events source가 attach하는 EFO 컨슈머 이름 (registration=NONE)"
+  value       = aws_kinesis_stream_consumer.flink_events.name
+}
+
+output "flink_events_efo_consumer_arn" {
+  value = aws_kinesis_stream_consumer.flink_events.arn
+}

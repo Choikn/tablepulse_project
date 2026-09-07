@@ -20,6 +20,27 @@ resource "aws_kinesis_stream" "settlement" {
 }
 
 ########################################
+# Enhanced Fan-Out consumer — Flink events source
+#
+# events 스트림(1 shard)을 Firehose(polling)와 공유하면 shard당 GetRecords
+# 5회/초 한도를 두고 경합해 Firehose가 Kinesis.Throttling을 겪는다. EFO는
+# SubscribeToShard push 방식이라 그 폴링 예산을 쓰지 않아 Firehose가 폴링을
+# 독점하게 된다.
+#
+# 런타임 register/deregister 처닝을 피하려고 컨슈머를 여기서 미리 등록하고,
+# Flink job은 flink.stream.efo.registration=NONE 으로 이름/ARN만 받아 붙는다
+# (flink/src/tablepulse_realtime/sources.py + config.kinesis_consumer_properties).
+# IAM은 아래 ReadSourceStreams 의 "<events-stream>/*" 와일드카드가 컨슈머 ARN
+# (".../consumer/<name>:<ts>") 까지 커버하므로 별도 statement 불필요.
+# settlement 스트림은 저빈도 단독 컨슈머라 EFO 없이 polling 그대로 둔다.
+########################################
+
+resource "aws_kinesis_stream_consumer" "flink_events" {
+  name       = "${local.name_prefix}-realtime-efo"
+  stream_arn = var.kinesis_events_stream_arn
+}
+
+########################################
 # DynamoDB — 재생성 가능한 Realtime Current Read Model (single-table)
 #   PK/SK prefix로 dataset 구분:
 #     STORE#<id> / INGREDIENT#<id>          inventory_realtime_state (settlement 값 embed)
@@ -245,15 +266,20 @@ resource "aws_kinesisanalyticsv2_application" "realtime" {
       property_group {
         property_group_id = "tablepulse.realtime"
         property_map = {
-          region                 = var.aws_region
-          events_stream_name     = var.kinesis_events_stream_name
+          region             = var.aws_region
+          events_stream_name = var.kinesis_events_stream_name
           # events_stream_initial_position = "TRIM_HORIZON"
-          settlement_stream_name = aws_kinesis_stream.settlement.name
-          table_name             = aws_dynamodb_table.realtime.name
-          store_timezone         = var.store_timezone
-          sequence_gap_grace_ms  = tostring(var.sequence_gap_grace_ms)
-          checkpoint_interval_ms = tostring(var.checkpoint_interval_ms)
-          parallelism            = tostring(var.parallelism)
+          # events source는 EFO — Firehose와의 GetRecords 폴링 경합 제거.
+          # 컨슈머는 Terraform이 미리 등록, job은 registration=NONE으로 attach.
+          events_record_publisher  = "EFO"
+          events_efo_consumer_name = aws_kinesis_stream_consumer.flink_events.name
+          events_efo_consumer_arn  = aws_kinesis_stream_consumer.flink_events.arn
+          settlement_stream_name   = aws_kinesis_stream.settlement.name
+          table_name               = aws_dynamodb_table.realtime.name
+          store_timezone           = var.store_timezone
+          sequence_gap_grace_ms    = tostring(var.sequence_gap_grace_ms)
+          checkpoint_interval_ms   = tostring(var.checkpoint_interval_ms)
+          parallelism              = tostring(var.parallelism)
         }
       }
 

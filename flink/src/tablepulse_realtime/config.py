@@ -22,6 +22,16 @@ class Config:
     region: str = "ca-central-1"
     events_stream_name: str = "tablepulse-restaurant-events"
     events_stream_initial_position: str = "LATEST"
+    # events source의 Kinesis record publisher: "POLLING"(classic GetRecords) 또는
+    # "EFO"(Enhanced Fan-Out / SubscribeToShard). 1-shard events 스트림을
+    # Firehose(polling)와 공유하면 shard당 GetRecords 5회/초 한도를 두고 경합해
+    # Firehose가 Kinesis.Throttling을 겪는다. EFO는 전용 push 파이프라 그 폴링
+    # 예산을 안 쓴다. EFO 컨슈머는 Terraform(infra/modules/realtime)이 미리
+    # 등록하고 여기에 이름/ARN으로 주입된다 — job은 registration=NONE으로 붙기만
+    # 하고 스스로 register/deregister 하지 않는다.
+    events_record_publisher: str = "POLLING"
+    events_efo_consumer_name: str = ""
+    events_efo_consumer_arn: str = ""
     settlement_stream_name: str = "tablepulse-settlement-events"
     settlement_stream_initial_position: str = "TRIM_HORIZON"
     table_name: str = "tablepulse-realtime"
@@ -53,6 +63,44 @@ class Config:
             if env is not None:
                 values[spec.name] = env
         return cls.from_mapping(values)
+
+
+def kinesis_consumer_properties(
+    *,
+    region: str,
+    stream_name: str,
+    initial_position: str,
+    record_publisher: str = "POLLING",
+    efo_consumer_name: str = "",
+    efo_consumer_arn: str = "",
+) -> dict[str, str]:
+    """FlinkKinesisConsumer 프로퍼티 맵을 만든다.
+
+    POLLING은 기존 classic GetRecords 동작 그대로. EFO는 source를
+    SubscribeToShard로 바꾸되, Terraform이 이미 등록해 둔 컨슈머에
+    ``registration=NONE`` 으로 붙는다 — job은 이름 + ARN만 넘기고
+    RegisterStreamConsumer/DeregisterStreamConsumer를 호출하지 않는다.
+    """
+    props = {
+        "aws.region": region,
+        "flink.stream.initpos": initial_position,
+        # shard iterator가 오래돼도 실패 대신 커넥터가 복구하도록
+        "flink.shard.getrecords.maxretries": "3",
+    }
+    publisher = record_publisher.strip().upper()
+    if publisher == "EFO":
+        if not efo_consumer_name or not efo_consumer_arn:
+            raise ValueError(
+                "EFO record publisher는 efo_consumer_name과 efo_consumer_arn이 "
+                "모두 필요하다 (Terraform이 미리 등록한 컨슈머)"
+            )
+        props["flink.stream.recordpublisher"] = "EFO"
+        props["flink.stream.efo.consumername"] = efo_consumer_name
+        props["flink.stream.efo.registration"] = "NONE"
+        props[f"flink.stream.efo.consumerarn.{stream_name}"] = efo_consumer_arn
+    elif publisher != "POLLING":
+        raise ValueError(f"지원하지 않는 record publisher: {record_publisher!r}")
+    return props
 
 
 def _load_property_group() -> dict[str, object]:
