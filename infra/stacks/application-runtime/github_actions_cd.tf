@@ -281,6 +281,7 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
     effect = "Allow"
     actions = [
       "iam:GetRole",
+      "iam:GetRolePolicy",
       "iam:ListAttachedRolePolicies",
       "iam:ListRolePolicies",
     ]
@@ -310,6 +311,7 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
       "s3:GetBucketVersioning",
       "s3:GetEncryptionConfiguration",
       "s3:GetBucketPublicAccessBlock",
+      "s3:GetBucketPolicy",
       "s3:ListBucket",
     ]
     resources = [data.terraform_remote_state.realtime.outputs.lake_bucket_arn]
