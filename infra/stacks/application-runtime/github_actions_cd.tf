@@ -358,9 +358,11 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
     effect = "Allow"
     actions = [
       "elasticloadbalancing:DescribeLoadBalancers",
+      "elasticloadbalancing:DescribeLoadBalancerAttributes",
       "elasticloadbalancing:DescribeListeners",
       "elasticloadbalancing:DescribeRules",
       "elasticloadbalancing:DescribeTargetGroups",
+      "elasticloadbalancing:DescribeTargetGroupAttributes",
       "elasticloadbalancing:DescribeTags",
     ]
     resources = ["*"]
