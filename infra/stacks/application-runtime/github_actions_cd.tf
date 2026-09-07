@@ -315,6 +315,7 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
       "s3:GetBucketAcl",
       "s3:GetBucketCors",
       "s3:GetBucketWebsite",
+      "s3:GetAccelerateConfiguration",
       "s3:ListBucket",
     ]
     resources = [data.terraform_remote_state.realtime.outputs.lake_bucket_arn]
