@@ -453,6 +453,7 @@ def build_job(env: StreamExecutionEnvironment, config: Config) -> None:
     deduped = parsed.key_by(_dedup_key).process(
         DedupEvents(), output_type=pickled
     )
+    deduped = deduped.name("event-dedup").uid("tablepulse.dedup.v1")
 
     movements = deduped.filter(
         lambda r: r["tag"] in movement_types and not r["duplicate"]
@@ -471,25 +472,33 @@ def build_job(env: StreamExecutionEnvironment, config: Config) -> None:
         movements.connect(settlements)
         .key_by(_recon_key_fields, _settlement_key)
         .process(InventoryCoProcess(config), output_type=pickled)
+        .name("inventory-projector")
+        .uid("tablepulse.inventory-projector.v1")
     )
 
     store_sales_writes = orders.key_by(
         lambda r: str(r["event"].data["store_id"])
-    ).process(StoreSalesProcess(config), output_type=pickled)
+    ).process(StoreSalesProcess(config), output_type=pickled).name("store-sales").uid(
+        "tablepulse.store-sales.v1"
+    )
 
     menu_sales_writes = (
         orders.flat_map(_explode_items, output_type=pickled)
         .key_by(lambda i: (i["store_id"], i["menu_id"]))
         .process(MenuSalesProcess(config), output_type=pickled)
+        .name("menu-sales")
+        .uid("tablepulse.menu-sales.v1")
     )
 
     purchase_order_writes = purchase_orders.key_by(
         lambda r: str(r["event"].data["purchase_order_id"])
-    ).process(PurchaseOrderProcess(config), output_type=pickled)
+    ).process(PurchaseOrderProcess(config), output_type=pickled).name(
+        "purchase-order-projector"
+    ).uid("tablepulse.purchase-order-projector.v1")
 
     recon_writes = inventory_relevant.key_by(_recon_key_fields).process(
         ReconProcess(config), output_type=pickled
-    )
+    ).name("reconciliation").uid("tablepulse.reconciliation.v1")
 
     (
         inventory_writes.union(

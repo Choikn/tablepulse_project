@@ -211,6 +211,10 @@ jobs:
         working-directory: flink
         run: uv run pytest -v
 
+      - name: Validate stateful topology compatibility contract
+        working-directory: flink
+        run: uv run python scripts/check_state_compatibility.py --baseline stateful_topology_baseline.json
+
       - name: Build immutable Flink bundle
         working-directory: flink
         run: bash scripts/build_bundle.sh

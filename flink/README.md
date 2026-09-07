@@ -74,6 +74,29 @@ stack에 해당 key를 전달해 plan/apply한다. 동일 SHA artifact가 이미
 SHA-256 metadata를 검증하고 덮어쓰지 않는다. Terraform plan에 Flink application
 이외의 변경이나 delete가 포함되면 자동 배포를 중단한다.
 
+## Stateful restore compatibility (TRE-48)
+
+Stateful operator UID와 descriptor 계약은 `stateful_topology.json`에 있다.
+배포 전 gate는 다음 명령으로 실행한다.
+
+```bash
+uv run python scripts/check_state_compatibility.py \\
+  --baseline stateful_topology_baseline.json
+```
+
+baseline은 explicit UID 도입 전 Managed Flink version 11의 legacy
+auto-generated identity를 표시한다. TRE-48 전용 Python 3.11/PyFlink
+1.20.5 MiniCluster harness에서 legacy savepoint를 만들고 Legacy→Legacy 및
+Legacy→explicit-UID restore를 모두 검증했다. 이 증거가
+`stateful_topology_baseline.json`의 `restore_compatibility`에 기록되어 있을
+때만 gate가 UID migration을 허용한다. `SKIP_RESTORE_FROM_SNAPSHOT`, state
+삭제, DynamoDB 초기화는 이 gate가 자동으로 선택하지 않는다.
+
+`tests/test_restore_compatibility.py`는 동일/정적 변경/UID 변경/descriptor
+변경/unknown baseline 및 검증된 legacy migration 분류를 검증한다.
+실제 restore 재현에는 `restore_harness.py`와 Python 3.11 전용
+`.venv-flink-integration` 환경을 사용한다.
+
 ## 배포 후 스모크 테스트 (완료 기준, Done-criteria)
 
 1. 정규화된 `order_created` JSON을 `<project>-restaurant-events` 스트림으로 전송 (`aws kinesis put-record ...`) → `<project>-realtime` 테이블에 데이터 생성 확인 (PK `STORE#<id>` / SK `SALES`, `MENU#<menu_id>`).

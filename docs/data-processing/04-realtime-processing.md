@@ -509,3 +509,31 @@ DynamoDB
 ```
 
 Forecast, Stockout Risk, Reorder Recommendation은 Flink가 아니라 Decision Service에서 계산한다.
+
+## 18. Stateful deployment contract (TRE-48)
+
+Flink의 keyed state는 `flink/stateful_topology.json`에 기록된 logical name,
+stable UID, `key_by`, state descriptor 이름을 계약으로 사용한다. 해당 값의
+변경·삭제·불명확한 추가는 자동 배포하지 않고 state migration 검토 대상으로
+분류한다. CD는 이 계약 검증을 bundle 업로드와 Terraform apply보다 먼저
+실행한다.
+
+현재 운영 snapshot은 TRE-25~TRE-34 시절의 자동 생성 operator identity를
+사용한다. TRE-48 전용 Python 3.11/PyFlink 1.20.5 MiniCluster에서 legacy
+savepoint를 생성하고 Legacy→Legacy 및 Legacy→explicit-UID restore를
+검증했으며, 그 결과는 `flink/stateful_topology_baseline.json`에 기록한다.
+descriptor/key 변경은 여전히 state migration 대상으로 분류한다. 검증되지
+않은 legacy migration 또는 state reset이 필요한 경우에는 TRE-29/TRE-30
+recovery 절차와 명시적인 safe sequence cutoff가 선행되어야 한다.
+`SKIP_RESTORE_FROM_SNAPSHOT` 또는 state 삭제를 CD에서 자동 선택하지 않는다.
+
+복구 handoff의 최소 계약은 다음과 같다.
+
+```text
+Flink internal state loss
+→ surviving DynamoDB projection 확인
+→ Bronze를 authoritative replay source로 사용
+→ safe sequence cutoff 고정
+→ duplicate protection / settlement / reconciliation PASS
+→ 그 후에만 serving state 재생성
+```
