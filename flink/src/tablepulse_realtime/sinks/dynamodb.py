@@ -2,7 +2,7 @@
 
 실시간 파이프라인은 at-least-once라 모든 write는 freshness 조건이 붙은 upsert다.
 오래된 재시도(더 낮은 ``settlement_version`` / ``provisional_updated_at`` /
-``input_record_count``)는 조건에 걸려 실패하고, 더 새로운 행을 덮어쓰는 대신
+``raw_source_count``)는 조건에 걸려 실패하고, 더 새로운 행을 덮어쓰는 대신
 조용히 무시된다.
 """
 

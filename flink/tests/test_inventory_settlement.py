@@ -28,7 +28,13 @@ def _settlement(version: int, sequence: int, quantity: str) -> SettlementMessage
 
 
 def _consume(
-    proj: InventoryProjector, seq: int, qty: str, *, ms: int, offset_s: int = 0
+    proj: InventoryProjector,
+    seq: int,
+    qty: str,
+    *,
+    ms: int,
+    offset_s: int = 0,
+    remaining: str | None = None,
 ):
     return proj.apply_event(
         store_id="STORE-001",
@@ -36,6 +42,7 @@ def _consume(
         kind=MovementKind.CONSUMPTION,
         sequence=seq,
         consumed_or_received_quantity=Decimal(qty),
+        remaining_quantity=Decimal(remaining) if remaining is not None else None,
         occurred_at=_as_of(offset_s),
         event_time_ms=ms,
         unit="g",
@@ -172,11 +179,34 @@ def test_receipt_updates_last_receipt_at_but_not_consumption_rate() -> None:
 
 
 def test_consumption_rate_is_rolling_hour_and_non_negative() -> None:
-    proj = InventoryProjector()  # cold start, 아직 settlement 없음
+    proj = InventoryProjector()  # cold start, settlement 없음, remaining_quantity 없음
     _consume(proj, 1, "100.00", ms=T0_MS)
     assert proj.recent_consumption_quantity_1h() == Decimal("100.00")
 
     # 90분 뒤 -> 첫 bucket이 1시간 윈도우 밖으로 빠짐
     snap = _consume(proj, 2, "40.00", ms=T0_MS + 90 * 60_000)
     assert snap.recent_consumption_quantity_1h == Decimal("40.00")
-    assert snap.current_quantity_projection == Decimal("-140.00")  # 아직 base 없음
+    # base(settlement/remaining_quantity)가 전혀 없으면 상대 delta가 아니라 None
+    assert snap.current_quantity_projection is None
+    assert snap.quantity_basis == "none"
+
+
+def test_provisional_anchor_from_event_remaining_quantity() -> None:
+    proj = InventoryProjector()  # settlement 없음
+    snap = _consume(proj, 1, "30", ms=T0_MS, remaining="470")
+    # 이벤트가 실어온 백엔드 스냅샷을 절대 앵커로 채택
+    assert snap.current_quantity_projection == Decimal("470")
+    assert snap.quantity_basis == "provisional"
+
+    snap = _consume(proj, 2, "20", ms=T0_MS + 60_000, remaining="450")
+    assert snap.current_quantity_projection == Decimal("450")  # 최신 앵커로 전진
+
+    # settlement이 오면 provisional을 이긴다
+    snap = proj.apply_settlement(
+        _settlement(1, 2, "600"),
+        store_id="STORE-001",
+        ingredient_id="ING-001",
+        as_of=_as_of(),
+    )
+    assert snap.quantity_basis == "settled"
+    assert snap.current_quantity_projection == Decimal("600")

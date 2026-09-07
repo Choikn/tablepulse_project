@@ -80,7 +80,8 @@ def test_reconciliation_window_key() -> None:
             store_id="STORE-001",
             ingredient_id="ING-001",
             window_start=datetime(2026, 9, 3, 3, 0, tzinfo=UTC),
-            input_record_count=10,
+            raw_source_count=10,
+            accounted_count=10,
             accepted_count=8,
             duplicate_count=1,
             parse_reject_count=1,
@@ -94,7 +95,7 @@ def test_reconciliation_window_key() -> None:
     assert r.pk == "RECON#STORE#STORE-001#INGREDIENT#ING-001"
     assert r.sk == "WINDOW#2026-09-03T03:00"
     assert r.to_item()["ttl"] == 1_800_000_000
-    assert r.guard.attr == "input_record_count"
+    assert r.guard.attr == "raw_source_count"
 
 
 def test_sales_keys_share_store_pk_no_date() -> None:

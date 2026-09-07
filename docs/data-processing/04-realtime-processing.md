@@ -195,6 +195,20 @@ Transport / Processing / Sequence 검증
      PASS / FAIL
 ```
 
+### 검사 대상 window 선택
+
+- Window = `floor(ingested_at, 5분)` (UTC). `occurred_at` 이 아니다.
+- Detect Lambda는 `floor(now_utc - lag, 5분)` 한 개 window를 검사한다. `lag` 는
+  Flink RECON 행이 확정되기까지의 지연을 흡수한다: Flink는 window 첫 이벤트 시각 +
+  `WINDOW_MS + _GRACE_MS`(=10분) processing-time 타이머 후에 행을 쓰므로 최악 ~T+15분.
+  기본 `lag = 20분`.
+- Window / `ingested_at` 은 **UTC**, S3 Bronze 시간 파티션(`year/month/day/hour`)은
+  Firehose `custom_time_zone="Asia/Seoul"` 때문에 **KST wall-clock**이다. Detect는
+  UTC window를 KST(+9)로 변환해 `year/month/day/hour` 파티션을 prune한 뒤, 그 안에서
+  UTC `ingested_at` 으로 다시 `[w, w+5분)` 필터한다.
+- 그 window의 Flink RECON 행이 아직 없으면 판정은 **INCONCLUSIVE** — correction 없이
+  기록만 하고 다음 tick에서 같은 window를 재시도한다.
+
 Reconciliation은 최소 다음을 확인한다.
 
 ### Transport completeness
@@ -202,18 +216,26 @@ Reconciliation은 최소 다음을 확인한다.
 같은 closed ingest window에서:
 
 ```text
-Bronze raw_record_count == Flink input_record_count
+Bronze raw_record_count == Flink raw_source_count
 ```
+
+`raw_source_count` = Flink 오퍼레이터가 받은 원천 레코드 수(분류 실패분 포함). Bronze
+count는 완전히 다른 경로(Firehose → S3 → Athena)에서 독립적으로 세므로 이 대조가
+레코드 유실을 잡는 주 신호다.
 
 ### Flink processing accounting
 
 ```text
-input_record_count
+raw_source_count == accounted_count
+accounted_count
 = parse_reject_count
 + contract_reject_count
 + duplicate_count
 + accepted_count
 ```
+
+현재 그래프에서 `ReconProcess` 는 parse/dedup 뒤에 있어 두 값이 같지만(회귀 가드),
+미래에 레코드를 흘리는 경로가 추가되면 즉시 드러난다.
 
 ### Sequence continuity
 
@@ -222,36 +244,48 @@ Inventory stream별로 최소 다음 상태를 본다.
 ```text
 max_seen_sequence
 last_contiguous_sequence
-unresolved gap
+unresolved_gap_count
 ```
 
-`settled_sequence`는 단순 `max_seen_sequence`가 아니라 검증된 safe contiguous cutoff까지만 사용할 수 있다.
+`unresolved_gap_count > 0` 이면 FAIL, `safe_cutoff_hint = last_contiguous_sequence`.
+`settled_sequence`는 단순 `max_seen_sequence`가 아니라 검증된 safe contiguous cutoff
+(`last_contiguous_sequence`)까지만 전진한다.
 
-PASS이면 감사 결과를 기록하고 correction은 발생시키지 않는다. FAIL이면 영향받은 `store_id + ingredient_id + sequence range`를 식별해 targeted settlement를 수행한다.
+PASS이면 `ops/reconciliation_result/` 에 감사 결과만 기록하고 correction은 발생시키지
+않는다. FAIL이면 영향받은 `store_id + ingredient_id` 마다 `ops/data_quality_anomaly/`
+를 기록하고 Step Functions(Targeted Settlement)를 시작한다. Reconciliation source는
+**S3 Bronze + Athena + Flink DynamoDB 메타데이터뿐이다 — PostgreSQL 을 읽지 않는다**.
 
 ## 8. FAIL → Targeted Settlement
 
 ```text
 FAIL
  ↓
-영향 store / ingredient / sequence 범위 식별
+영향 store / ingredient 식별 (ComputeCorrection Lambda)
  ↓
-Athena targeted Bronze query
+DynamoDB inventory item에서 현재 settled_sequence / settlement_version 조회
  ↓
-safe contiguous cutoff까지 Event 재계산
+Athena targeted Bronze query (inventory_sequence > 현재 settled_sequence, KST day prune)
  ↓
-correct settled_quantity 계산
+safe contiguous cutoff 계산 (첫 gap 직전까지)
  ↓
-Settlement Event
+settled_quantity = cutoff sequence 이벤트의 data.remaining_quantity
  ↓
-Settlement Kinesis
+Settlement Event (settlement_version = 현재 + 1)  → Settlement Kinesis
  ↓
-Flink Base Correction
+Flink Base Correction → DynamoDB serving projection 보정
  ↓
-DynamoDB serving projection 보정
- ↓
-동일 범위 재검증
+Wait → ReVerify Lambda: DynamoDB 재조회로 settled_sequence/version 반영 확인
 ```
+
+- `settled_quantity` 는 0부터 delta를 replay하지 않는다. `inventory_consumed` /
+  `inventory_received` 이벤트가 backend 재고 스냅샷 `data.remaining_quantity` 를 담으므로
+  contiguous cutoff sequence를 가진 이벤트의 그 값을 그대로 base로 쓴다.
+- contiguous cutoff를 전진시킬 수 없으면(첫 기대 sequence부터 없음, 또는 같은 sequence
+  중복 이벤트가 `remaining_quantity` 불일치) settlement를 발행하지 않고
+  `ops/data_quality_anomaly/` 에 `escalate=true` 로 기록한다.
+- ReVerify가 미해결이면 `ops/data_quality_anomaly/` 에 `SETTLEMENT_NOT_APPLIED` 를
+  `escalate=true` 로 기록하고 state machine을 Fail로 종료한다(실제 알림/에스컬레이션은 별도).
 
 Settlement는 매 5분마다 무조건 생성되는 checkpoint가 아니다. Reconciliation에서 mismatch가 확인되어 correction이 필요한 경우에 생성한다.
 

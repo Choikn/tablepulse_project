@@ -247,6 +247,7 @@ resource "aws_kinesisanalyticsv2_application" "realtime" {
         property_map = {
           region                 = var.aws_region
           events_stream_name     = var.kinesis_events_stream_name
+          # events_stream_initial_position = "TRIM_HORIZON"
           settlement_stream_name = aws_kinesis_stream.settlement.name
           table_name             = aws_dynamodb_table.realtime.name
           store_timezone         = var.store_timezone

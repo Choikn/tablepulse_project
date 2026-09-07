@@ -108,6 +108,25 @@ year=YYYY/month=MM/day=DD/hour=HH/
 
 Realtime Bronze는 replay뿐 아니라 5분 Reconciliation에서 Flink 처리 상태와 비교하는 durable input이다.
 
+### Bronze Athena External Table (`bronze_events`)
+
+5분 Reconciliation의 `raw_record_count` 집계와 Targeted Settlement 재계산은 이
+external table을 통해 Bronze NDJSON을 읽는다. TRE-29(reconciliation 스택)가 소유하고
+Glue DB `<project>_<env>_lake` 에 올린다.
+
+- SerDe: `org.openx.data.jsonserde.JsonSerDe` (case-insensitive). 최상위 컬럼
+  `schema_version, event_id, event_type, domain, source, occurred_at, run_id,
+  ingested_at, data` 를 모두 `string` 으로 두고 `data` 는 `json_extract_scalar` 로 접근
+  (event_type별 필드 차이에 안전).
+- Partition keys: `part_event_type, part_source, year, month, day, hour` (모두 `string`).
+  `event_type` / `source` 는 최상위 컬럼과 이름 충돌을 피해 `part_` 접두어를 쓰고
+  `storage.location.template` 로 실제 경로 세그먼트에 매핑한다.
+- **Partition projection** 사용 → Glue Crawler / `MSCK REPAIR` 불필요.
+- ⚠️ `year/month/day/hour` 값은 **KST wall-clock** (Firehose `custom_time_zone`).
+  UTC window로 조회할 때는 KST(+9)로 변환해 파티션을 prune한 뒤 UTC `ingested_at` 으로
+  다시 필터한다.
+- `bronze_invalid/` (Firehose transform 실패분)은 이 table 범위 밖이다.
+
 ## 5. Historical Bronze
 
 현재 Historical uploader 구현은 `events.jsonl`을 streaming read하면서 `event_type + occurred_at date`로 partition하고 bounded chunk로 올린다.
@@ -279,6 +298,33 @@ ops/reconciliation_result/
 ops/data_quality_anomaly/
 ops/settlement_history/
 ops/processing_run/
+```
+
+### TRE-29가 쓰는 Ops 레코드 (JSONL, `date=YYYY-MM-DD/<run_id>.jsonl` 파티션)
+
+```text
+ops/reconciliation_result/date=YYYY-MM-DD/<run_id>.jsonl
+  { run_id, phase: "detect"|"verify", window_start, window_end, checked_at,
+    status: "PASS"|"FAIL"|"INCONCLUSIVE",
+    keys: [ { store_id, ingredient_id,
+              bronze_raw_record_count, bronze_unique_event_count, bronze_max_sequence,
+              flink_raw_source_count, flink_accounted_count, flink_accepted_count,
+              flink_duplicate_count, flink_parse_reject_count, flink_contract_reject_count,
+              flink_max_seen_sequence, flink_last_contiguous_sequence,
+              flink_unresolved_gap_count,
+              transport_ok, accounting_ok, sequence_ok, safe_cutoff_hint, reasons[] } ] }
+
+ops/data_quality_anomaly/date=YYYY-MM-DD/<run_id>.jsonl
+  { run_id, detected_at, store_id, ingredient_id, window_start,
+    anomaly_type: TRANSPORT_MISMATCH | ACCOUNTING_MISMATCH | UNRESOLVED_GAP
+                  | MISSING_KEY | SETTLEMENT_NOT_APPLIED,
+    reasons[], observed, expected, safe_cutoff_hint, escalate }
+
+ops/settlement_history/date=YYYY-MM-DD/<run_id>.jsonl
+  { run_id, emitted_at, store_id, ingredient_id,
+    prev_settled_sequence, prev_settlement_version,
+    settled_sequence, settled_quantity, settlement_version, settled_at,
+    source_event_ids[], conflict, reconciliation_run_id }
 ```
 
 System artifact:

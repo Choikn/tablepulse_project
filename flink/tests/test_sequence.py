@@ -15,6 +15,32 @@ def test_in_order_stream_advances_frontier() -> None:
     assert t.unresolved_gap_count == 0
 
 
+def test_cold_start_adopts_first_sequence_as_baseline() -> None:
+    # 오퍼레이터가 이미 진행 중인 스트림에 합류: 첫 관측 시퀀스가 724.
+    t = SequenceTracker(grace_ms=1000)
+    r = t.observe(724, event_time_ms=724_000)
+    assert r.duplicate is False
+    assert r.buffered is False
+    assert r.newly_contiguous == (724,)
+    assert t.last_contiguous_sequence == 724
+    assert t.max_seen_sequence == 724
+    assert t.unresolved_gap_count == 0  # 1..723은 합류 이전이라 gap 아님
+
+    # 이후는 평범하게 연속 전진
+    assert t.observe(725, 725_000).newly_contiguous == (725,)
+    r727 = t.observe(727, 727_000)  # 726에만 gap
+    assert r727.buffered is True
+    assert t.unresolved_gap_count == 1
+    assert t.observe(726, 726_000).newly_contiguous == (726, 727)
+    assert t.last_contiguous_sequence == 727
+
+
+def test_cold_start_from_sequence_one_is_unchanged() -> None:
+    t = SequenceTracker(grace_ms=1000)
+    assert t.observe(1, 10).newly_contiguous == (1,)
+    assert t.last_contiguous_sequence == 1
+
+
 def test_duplicate_sequence_is_flagged_and_ignored() -> None:
     t = SequenceTracker()
     t.observe(1, 10)

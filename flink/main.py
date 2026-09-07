@@ -87,7 +87,7 @@ class ParseEvents(ProcessFunction):
 # main.py 그래프엔 빠져 있어 재전달이 이중 집계됐다). event_id 로 keyed된 stage에서
 # state TTL 붙은 ValueState[bool] 로 첫 도착만 통과시킨다. 중복도 버리지 않고
 # `record["duplicate"]` 로 태깅해 흘려보낸다 — reconciliation 윈도우가
-# input_record_count = ... + duplicate_count + accepted 로 세야 하기 때문.
+# accounted_count = ... + duplicate_count + accepted 로 세야 하기 때문.
 _DEDUP_TTL_HOURS = 26  # 영업일(+슬랙) 동안의 재전달을 커버
 
 
@@ -165,6 +165,7 @@ class InventoryCoProcess(KeyedCoProcessFunction):
             event_time_ms=_epoch_ms(event.occurred_at),
             unit=str(event.data["unit"]),
             as_of=_now(),
+            remaining_quantity=event.data.get("remaining_quantity"),
         )
         self._state.update(projector)
         if result is not None:
@@ -323,15 +324,16 @@ class ReconProcess(KeyedProcessFunction):
         open_windows: set[int] = self._open_windows.value() or set()
 
         outcome, ingested_ms, sequence = _classify(record)
-        if ingested_ms is not None:
-            start = acc.observe(ingested_ms, outcome)
-            if start not in open_windows:
-                open_windows.add(start)
-                ctx.timer_service().register_processing_time_timer(
-                    ctx.timer_service().current_processing_time()
-                    + WINDOW_MS
-                    + _GRACE_MS
-                )
+        # ingested_at을 못 읽는 레코드(outcome은 있음)도 센다 — orphan으로 모았다가
+        # 다음에 닫히는 윈도우에 흡수한다. reconciliation 숫자에서 증발하지 않음.
+        start = acc.observe(ingested_ms, outcome)
+        if start is not None and start not in open_windows:
+            open_windows.add(start)
+            ctx.timer_service().register_processing_time_timer(
+                ctx.timer_service().current_processing_time()
+                + WINDOW_MS
+                + _GRACE_MS
+            )
         if sequence is not None:
             tracker.observe(sequence, ingested_ms or 0, payload=sequence)
 

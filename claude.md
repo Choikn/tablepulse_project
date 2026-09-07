@@ -1,4 +1,4 @@
-# TABLEPULSE — Claude Code 컨텍스트
+# TABLEPULSE — Claude Code 컨텍스트 
 
 > 이 파일은 살아있는 문서입니다. 결정이 바뀌거나 새로 확정되면 직접 수정/추가하세요.
 > 상세 기술 계약의 원본(SoT)은 **`docs/data-processing/01~05`** + `docs/data-platform-*` 문서입니다 —
@@ -97,21 +97,25 @@ DynamoDB (재생성 가능한 Realtime Current Read Model)
 > PG poll 모델은 채택 안 함 (매 5분 DB poll 비효율).
 
 ```
-EventBridge(5분 스케줄) → Lambda (TRE-29): 닫힌 5분 window에 대해
-   Bronze raw_record_count  vs  Flink input_record_count 비교
-   (+ reject count, cumulative last_contiguous_sequence, unresolved gap state)
+EventBridge Scheduler(5분) → Detect Lambda (TRE-29): `floor(now_utc - lag, 5분)` window 1개
+   Bronze raw_record_count  vs  Flink raw_source_count 비교
+   (+ accounting 불변식, cumulative last_contiguous_sequence, unresolved gap state)
         │
-   PASS → 종료 / FAIL → Targeted Settlement (Athena + Lambda/Step Functions)
-                          해당 store/ingredient/window만 재계산
-                          → Settlement Kinesis → Flink 적용
+   PASS/INCONCLUSIVE → ops 기록만 / FAIL → Step Functions (Targeted Settlement)
+       ComputeCorrection Lambda: 해당 store/ingredient만 Athena targeted query →
+         safe contiguous cutoff + settled_quantity(=cutoff 이벤트의 remaining_quantity)
+         → Settlement Kinesis → Flink 적용 → Wait → ReVerify Lambda 재검증
 ```
 
 **⚠️ 윈도우 계약 (TRE-25 ↔ TRE-29 반드시 일치)**:
-- 윈도우 = `floor(ingested_at, 5분)` (`occurred_at` 아님)
-- Flink는 윈도우 종료 + **grace 5분**(`main._GRACE_MS`) 후 `RECON#WINDOW#<ts>` row 확정.
-  TRE-29도 같은 grace 후 Bronze를 센다 (13:10 실행 → 13:00~13:05 window 검사).
-- `input_record_count = parse_reject_count + contract_reject_count + duplicate_count + accepted_count`
-- `Bronze raw_record_count == Flink input_record_count` 이어야 PASS
+- 윈도우 = `floor(ingested_at, 5분)` (`occurred_at` 아님), UTC
+- Flink RECON 행은 윈도우 첫 이벤트 시각 + `WINDOW_MS + _GRACE_MS`(=10분) processing-time
+  타이머 후 기록 → 최악 ~T+15분. Detect는 `recon_target_lag_minutes`(기본 20) 만큼
+  뒤로 잡은 window를 검사하고, 행이 아직 없으면 **INCONCLUSIVE** 로 다음 tick 재시도.
+- `accounted_count = parse_reject_count + contract_reject_count + duplicate_count + accepted_count`
+- `Bronze raw_record_count == Flink raw_source_count` 이어야 PASS.
+  `raw_source_count == accounted_count` 는 회귀 가드(현재 그래프에선 항등이지만
+  레코드를 흘리는 경로가 생기면 즉시 FAIL).
 - `settled_sequence`는 `last_contiguous_sequence`까지만 전진
 - ⚠️ **S3 Bronze 시간 파티션은 KST(Asia/Seoul) 기준** (Firehose `custom_time_zone`), 반면
   윈도우/`ingested_at`은 UTC. TRE-29는 UTC 5분 윈도우를 KST(+9)로 변환해 `year/month/day/hour`
@@ -120,8 +124,12 @@ EventBridge(5분 스케줄) → Lambda (TRE-29): 닫힌 5분 window에 대해
 **TRE-25가 제공** (완료): `RECON#WINDOW#` 메타데이터 row (`<project>-realtime` 테이블,
 `RECON#STORE#<store_id>#INGREDIENT#<id>` / `WINDOW#<ts>`), settlement Kinesis + Flink consumer,
 settlement 메시지 파서(`settlement.py`), stack output `realtime_table_name`/`settlement_stream_arn`.
-**TRE-29가 소유**: Bronze count Athena 쿼리, 비교 로직, Targeted Settlement 재계산,
-`ops/reconciliation_result/`, TRE-29 Lambda IAM.
+**TRE-29가 소유** (구현됨 — `infra/modules/reconciliation/` + `infra/stacks/reconciliation/`):
+Bronze `bronze_events` Athena external table(partition projection), Detect Lambda(Athena
+count + Flink RECON 조회 + Transport/Accounting/Sequence 판정), Step Functions
+Targeted Settlement(ComputeCorrection → Wait → ReVerify), EventBridge Scheduler(5분),
+`ops/{reconciliation_result,data_quality_anomaly,settlement_history}/` writer,
+Lambda/SFN/Scheduler IAM. Flink 쪽은 `raw_source_count`/`accounted_count` 필드 추가.
 
 **Recovery 우선순위**:
 `Checkpoint Recovery → Targeted Settlement → Partition/Window Reprocess → Full Replay/Rebuild`.
@@ -223,12 +231,15 @@ Event 정의(스키마/검증 규칙) = Avro (.avsc, contracts 패키지)
 ```
 infra/
 ├── bootstrap/        ← State S3 버킷만 생성 (완료됨, 손대지 않음)
-├── modules/          ← 재사용 부품 (network·storage·streaming·realtime 구현됨;
-│                        database·compute·reconciliation·batch·observability는 빈 스텁)
-│     └── realtime/    ← TRE-25: settlement Kinesis + DynamoDB serving 테이블 + MSF app + IAM
+├── modules/          ← 재사용 부품 (network·storage·streaming·realtime·reconciliation 구현됨;
+│                        database·compute·batch·observability는 빈 스텁)
+│     ├── realtime/       ← TRE-25: settlement Kinesis + DynamoDB serving 테이블 + MSF app + IAM
+│     └── reconciliation/ ← TRE-29: bronze_events Glue table + Detect Lambda + SFN + Scheduler + IAM
+│                            (Lambda 소스는 modules/reconciliation/src/, 순수 로직은 tests/로 검증)
 └── stacks/           ← 실제 배포 단위, 각자 state 보유
     ├── foundation/        (VPC/Subnet — 완료됨)
     ├── realtime/          (storage + streaming + realtime 모듈 — 내가 담당)
+    ├── reconciliation/    (reconciliation 모듈 — TRE-29, 내가 담당. realtime + application-batch remote state 소비)
     └── application-batch/ (ECS/RDS/Lambda/StepFunctions/EventBridge — 타 팀원)
 ```
 
@@ -271,7 +282,11 @@ s3://<lake-bucket>/
 - Reprocess는 `_reprocess_1` 같은 별도 partition 안 만들고 동일 logical range를 idempotent 재계산.
 - Ops는 MVP에서 JSONL/Parquet로 시작, UPDATE/MERGE 필요한 dataset만 Iceberg 검토.
 
-## 6. 현재 작업: TRE-25 — Managed Flink Realtime Projection + Settlement State (내 담당)
+## 6. 작업 이력: TRE-25 — Managed Flink Realtime Projection + Settlement State (내 담당)
+
+> **현재 작업 = TRE-29** (5분 DQ·Reconciliation + Targeted Settlement). §3 Reconciliation
+> 블록 + `infra/modules/reconciliation/` + `infra/stacks/reconciliation/` 참고.
+> **TRE-25는 완료** (아래는 TRE-25 배경/계약 원문, 참고용 유지).
 
 **이전 작업(TRE-24, Kinesis/Firehose/Bronze/Data Lake 버킷)은 완료.**
 
@@ -337,7 +352,9 @@ inventory_realtime_state    PK = STORE#<store_id>                        SK = IN
 store_realtime_sales        PK = STORE#<store_id>                        SK = SALES
 store_menu_realtime_sales   PK = STORE#<store_id>                        SK = MENU#<menu_id>       (날짜는 key 아님)
 reconciliation_window       PK = RECON#STORE#<store_id>#INGREDIENT#<id>  SK = WINDOW#<YYYY-MM-DDTHH:MM>
-                            (B2 미확정 — 새 SoT엔 미정의. TRE-29용으로 잠정 유지)
+                            (Flink가 write, TRE-29 Detect Lambda가 read. 필드: raw_source_count,
+                             accounted_count, {accepted,duplicate,parse_reject,contract_reject}_count,
+                             max_seen_sequence, last_contiguous_sequence, unresolved_gap_count, ttl)
 ```
 - inventory/sales/menu-sales는 같은 PK(`STORE#<store_id>`)라 매장 단위 Query 1번으로 다 읽힘.
 - 수치는 문자열이 아니라 **Number(Decimal)** 로 저장 (B4).
@@ -378,7 +395,7 @@ sink, invalid event 분기, checkpoint/savepoint/재시작 기본 정책.
 | B1 DynamoDB **단일 테이블** `<project>-realtime`, settlement은 inventory item에 embed (`SETTLEMENT#` item / recon 테이블 제거) | ✅ 반영됨 |
 | B3 sales 키에서 날짜 제거 (`SK = SALES` / `MENU#<menu_id>`), 모두 `PK = STORE#<store_id>` | ✅ 반영됨 |
 | B4 수치는 DynamoDB Number(Decimal)로 저장 (문자열 아님) | ✅ (기존 구현 유지 + 결정 명시) |
-| B2 reconciliation window metadata (`RECON#WINDOW#` row) | ✅ **유지 확정** — `04` §7~9는 count 대조 모델로 재작성됨(df218df), TRE-25 코드와 일치. PG poll 모델은 채택 안 함. 코드 그대로. 남은 것: 윈도우/grace 계약 문서화(위 §3), 선택적으로 flush를 event-time으로 전환 |
+| B2 reconciliation window metadata (`RECON#WINDOW#` row) | ✅ **TRE-29에서 consume + 필드 확장** — Detect Lambda가 이 행을 읽어 Bronze count와 대조. Flink 쪽 `input_record_count` → `raw_source_count` + `accounted_count` 로 분리(회귀 가드). 윈도우/grace 계약은 §3. 남은 것: flush를 event-time으로 전환(선택) |
 
 **VPC/선행조건**: `Kinesis → Managed Flink → DynamoDB` 경로는 VPC 연결 불필요, VPC
 Foundation 안 기다려도 됨. private resource(RDS 등) 접근이 실제로 필요해질 때만
@@ -463,7 +480,7 @@ gap / reconciliation FAIL / baseline missing 시 결과를 degraded/stale로 표
 | 실시간 처리 | Kinesis → Managed Flink → DynamoDB (Silver 미접촉), VPC 불필요 |
 | PyFlink 앱 위치 | top-level **`flink/`** (독립 uv 프로젝트, `restaurant-contract` path dep). MSF runtime이 PyFlink 제공 → 번들엔 미포함 |
 | Settlement 전달 채널 (TRE-25) | **전용 Kinesis 스트림** `<project>-settlement-events` (PROVISIONED 1 shard — 저빈도라 ON_DEMAND는 과금 낭비). flat JSON control message(`store_id`,`ingredient_id`,`settled_sequence`,`settled_quantity`,`settlement_version`,`settled_at`,`reconciliation_run_id`), `settlement_version` monotonic. partition key 논리적으로 `(store_id, ingredient_id)` |
-| Realtime DynamoDB 테이블 (TRE-25) | **단일 테이블** `<project>-realtime` (single-table). PK/SK prefix로 dataset 구분: `STORE#<id>`+`INGREDIENT#<id>`/`SALES`/`MENU#<menu_id>`, `RECON#…`+`WINDOW#<ts>`(B2 보류). settlement 값은 `inventory_realtime_state` item에 embed. 수치는 Number(Decimal) |
+| Realtime DynamoDB 테이블 (TRE-25) | **단일 테이블** `<project>-realtime` (single-table). PK/SK prefix로 dataset 구분: `STORE#<id>`+`INGREDIENT#<id>`/`SALES`/`MENU#<menu_id>`, `RECON#…`+`WINDOW#<ts>`(Flink write / TRE-29 read). settlement 값은 `inventory_realtime_state` item에 embed. 수치는 Number(Decimal) |
 | Flink Broadcast State | **미사용** — `store_menu_realtime_sales` 필드는 `order_created`만으로 도출. 메뉴 이름은 serving/Decision join |
 | Sequence gap grace | job property `sequence_gap_grace_ms` (기본 120000), 운영 조정 |
 | Decision Layer | **최종 Forecast/Risk/Recommendation은 Gold/DynamoDB에 고정 안 함** — Decision Service가 조회 시 realtime primitive + resolved baseline + reference로 계산 |

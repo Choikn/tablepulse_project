@@ -10,8 +10,9 @@ PK/SK prefix로 구분한다 (``docs/data-platform-storage-layout.md`` §9,
     store_realtime_sales       PK = STORE#<store_id>   SK = SALES
     store_menu_realtime_sales  PK = STORE#<store_id>   SK = MENU#<menu_id>
     reconciliation_window      PK = RECON#STORE#<store_id>#INGREDIENT#<id>
-                               SK = WINDOW#<ts>
-                               (TRE-29용 metadata. B2 미확정 — 새 SoT엔 미정의)
+                               SK = WINDOW#<YYYY-MM-DDTHH:MM>
+                               (TRE-29 detect Lambda가 소비: raw_source_count vs
+                                Bronze raw_record_count, accounting/sequence 검사)
 
 settlement 값(`settled_sequence` / `settled_quantity` / `settlement_version`)은 별도
 아이템이 아니라 `inventory_realtime_state` 아이템 안에 embed한다.
@@ -80,7 +81,7 @@ def _window_sk(window_start: datetime) -> str:
 class InventoryStateRecord:
     store_id: str
     ingredient_id: str
-    current_quantity_projection: Decimal
+    current_quantity_projection: Decimal | None
     unit: str
     recent_consumption_quantity_1h: Decimal
     last_applied_sequence: int
@@ -88,6 +89,8 @@ class InventoryStateRecord:
     settled_quantity: Decimal
     settlement_version: int
     provisional_updated_at: datetime
+    # "settled" | "provisional" | "none" — current_quantity_projection의 근거
+    quantity_basis: str = "none"
     last_receipt_at: datetime | None = None
 
 
@@ -100,6 +103,7 @@ def inventory_state_write(record: InventoryStateRecord) -> ProjectionWrite:
             "store_id": record.store_id,
             "ingredient_id": record.ingredient_id,
             "current_quantity_projection": record.current_quantity_projection,
+            "quantity_basis": record.quantity_basis,
             "unit": record.unit,
             "recent_consumption_quantity_1h": record.recent_consumption_quantity_1h,
             "last_receipt_at": record.last_receipt_at,
@@ -153,7 +157,10 @@ class ReconciliationWindowRecord:
     store_id: str
     ingredient_id: str
     window_start: datetime
-    input_record_count: int
+    # 이 오퍼레이터가 받은 원천 레코드 수. TRE-29가 Bronze raw_record_count와 대조.
+    raw_source_count: int
+    # 4개 outcome 버킷 합. TRE-29가 raw_source_count == accounted_count를 가드로 검사.
+    accounted_count: int
     accepted_count: int
     duplicate_count: int
     parse_reject_count: int
@@ -162,6 +169,11 @@ class ReconciliationWindowRecord:
     last_contiguous_sequence: int
     unresolved_gap_count: int
     ttl: int | None = None
+
+    @property
+    def input_record_count(self) -> int:
+        """하위호환 별칭."""
+        return self.raw_source_count
 
 
 def reconciliation_window_write(
@@ -172,7 +184,8 @@ def reconciliation_window_write(
         "store_id": record.store_id,
         "ingredient_id": record.ingredient_id,
         "window_start": record.window_start,
-        "input_record_count": record.input_record_count,
+        "raw_source_count": record.raw_source_count,
+        "accounted_count": record.accounted_count,
         "accepted_count": record.accepted_count,
         "duplicate_count": record.duplicate_count,
         "parse_reject_count": record.parse_reject_count,
@@ -187,7 +200,7 @@ def reconciliation_window_write(
         pk=f"RECON#STORE#{record.store_id}#INGREDIENT#{record.ingredient_id}",
         sk=_window_sk(record.window_start),
         attributes=attributes,
-        guard=FreshnessGuard("input_record_count", record.input_record_count),
+        guard=FreshnessGuard("raw_source_count", record.raw_source_count),
     )
 
 

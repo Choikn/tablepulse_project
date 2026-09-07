@@ -176,8 +176,9 @@ def test_reconciliation_window_invariant_holds_end_to_end() -> None:
     assert item["accepted_count"] == 2
     assert item["duplicate_count"] == 1
     assert item["contract_reject_count"] == 1
-    assert item["input_record_count"] == 4
-    assert item["input_record_count"] == (
+    assert item["raw_source_count"] == 4
+    assert item["raw_source_count"] == item["accounted_count"]
+    assert item["accounted_count"] == (
         item["parse_reject_count"]
         + item["contract_reject_count"]
         + item["duplicate_count"]

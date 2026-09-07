@@ -1,0 +1,32 @@
+{
+  "store": {
+    "id": "STORE-001",
+    "name": "강남 1호점"
+  },
+  "config": {
+    "default_lead_time_hours": 24,
+    "safety_buffer_hours": 6,
+    "target_coverage_hours": 48,
+    "forecast_horizon_hours": 12
+  },
+  "ingredients": {
+    "ING-001": { "name": "김치", "unit": "g", "lead_time_hours": 24 },
+    "ING-002": { "name": "돼지고기", "unit": "g", "lead_time_hours": 24 },
+    "ING-003": { "name": "두부", "unit": "g", "lead_time_hours": 24 },
+    "ING-004": { "name": "대파", "unit": "g", "lead_time_hours": 12 },
+    "ING-005": { "name": "된장", "unit": "g", "lead_time_hours": 48 },
+    "ING-006": { "name": "애호박", "unit": "g", "lead_time_hours": 12 },
+    "ING-007": { "name": "소고기", "unit": "g", "lead_time_hours": 24 },
+    "ING-008": { "name": "냉면사리", "unit": "g", "lead_time_hours": 48 },
+    "ING-009": { "name": "냉면육수", "unit": "ml", "lead_time_hours": 48 },
+    "ING-010": { "name": "밥", "unit": "g", "lead_time_hours": 12 },
+    "ING-011": { "name": "계란", "unit": "each", "lead_time_hours": 24 }
+  },
+  "menus": {
+    "MENU-001": { "name": "김치찌개" },
+    "MENU-002": { "name": "된장찌개" },
+    "MENU-003": { "name": "제육볶음" },
+    "MENU-004": { "name": "냉면" },
+    "MENU-005": { "name": "비빔밥" }
+  }
+}

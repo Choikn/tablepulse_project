@@ -1,0 +1,31 @@
+[project]
+name = "tablepulse-reconciliation"
+version = "0.1.0"
+description = "TRE-29 5분 DQ·Reconciliation + Targeted Settlement Lambda 로직"
+requires-python = ">=3.12"
+# Lambda 런타임(python3.12)이 boto3를 제공하므로 zip 번들엔 의존성을 넣지 않는다.
+# boto3는 dev(테스트에서 stub) 에서만.
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.12.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# 멀티라인 f-string 안의 SQL 텍스트는 88자로 강제 줄바꿈하면 오히려 읽기 나쁨
+"src/recon/sql.py" = ["E501"]
+# 테스트 assert 문자열(쿼리 조각·경로 비교)은 한 줄 유지가 명확함
+"tests/**" = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -5,7 +5,14 @@ keyed state로 뒷받침하고 여기로 위임하므로, 로직은 클러스터
 
 모델 (``docs/data-processing/04-realtime-processing.md`` §2 / §3 / §9):
 
-    current_quantity_projection = settled_quantity + cutoff 이후 contiguous live delta
+    settled O   →  settled_quantity + cutoff 이후 live delta
+    settled X   →  provisional_remaining_quantity
+                   (가장 높은 contiguous 이벤트의 ``data.remaining_quantity``)
+    둘 다 없음  →  None
+
+settlement(Bronze 대조를 거친 값)이 오면 provisional을 항상 이긴다. provisional은
+settlement이 도달하기 전 절대 재고를 노출하기 위한 self-served 앵커다 — 모든 재고
+이벤트가 이미 ``remaining_quantity`` 를 실어 오므로 별도 조회/PostgreSQL이 필요 없다.
 
 settlement cutoff 위의 live delta는 이벤트별로 보관하지 않고, 5분 correction
 bucket(``bucket_start / bucket_end / min_sequence / max_sequence / delta_sum /
@@ -56,6 +63,7 @@ class _LiveDelta:
     signed_delta: Decimal
     occurred_at: datetime
     event_time_ms: int
+    remaining_quantity: Decimal | None = None
 
 
 @dataclass(slots=True)
@@ -68,6 +76,9 @@ class InventoryProjector:
     last_applied_sequence: int = 0
     last_receipt_at: datetime | None = None
     straddle_drops: int = 0
+    # settlement 전 절대 재고 앵커: 가장 높은 contiguous 이벤트의 remaining_quantity
+    provisional_remaining_quantity: Decimal | None = None
+    provisional_remaining_sequence: int = 0
     _tracker: SequenceTracker = field(default=None)  # type: ignore[assignment]
     _buffered: dict[int, _LiveDelta] = field(default_factory=dict)
     _buckets: dict[int, CorrectionBucket] = field(default_factory=dict)
@@ -92,6 +103,7 @@ class InventoryProjector:
         event_time_ms: int,
         unit: str,
         as_of: datetime,
+        remaining_quantity: Decimal | None = None,
     ) -> InventoryStateRecord | None:
         if self.unit is None:
             self.unit = unit
@@ -106,7 +118,9 @@ class InventoryProjector:
         if result.duplicate:
             return None
 
-        self._buffered[sequence] = _LiveDelta(kind, signed, occurred_at, event_time_ms)
+        self._buffered[sequence] = _LiveDelta(
+            kind, signed, occurred_at, event_time_ms, remaining_quantity
+        )
         if not result.newly_contiguous:
             return None  # gap 위에 버퍼됨. 아직 projection할 것 없음
 
@@ -119,6 +133,12 @@ class InventoryProjector:
         if sequence <= self.settled_sequence:
             return  # 이미 settled base 안에 포함됨
         self.last_applied_sequence = max(self.last_applied_sequence, sequence)
+        if (
+            live.remaining_quantity is not None
+            and sequence > self.provisional_remaining_sequence
+        ):
+            self.provisional_remaining_quantity = live.remaining_quantity
+            self.provisional_remaining_sequence = sequence
         self._fold_into_bucket(sequence, live)
         if live.kind is MovementKind.CONSUMPTION:
             self._add_consumption(live.event_time_ms, -live.signed_delta)
@@ -196,14 +216,35 @@ class InventoryProjector:
         return self._snapshot(store_id, ingredient_id, as_of)
 
     # -- projection ------------------------------------------------------
-    # projection = settled_quantity + 남아있는 모든 bucket의 delta_sum 합.
-    # apply_settlement이 cutoff 이하 bucket을 이미 제거하므로 위 식이 성립한다.
+    # settled O: settled_quantity + 남아있는 모든 bucket의 delta_sum 합
+    #            (apply_settlement이 cutoff 이하 bucket을 이미 제거함)
+    # settled X: provisional_remaining_quantity + 그 시퀀스 이후 delta
+    #            (provisional은 최신 contiguous라 보통 이후 delta는 없음)
 
-    def current_quantity_projection(self) -> Decimal:
-        live_delta = sum(
-            (b.delta_sum for b in self._buckets.values()), start=_ZERO
-        )
-        return self.settled_quantity + live_delta
+    def current_quantity_projection(self) -> Decimal | None:
+        if self.settlement_version > 0:
+            live_delta = sum(
+                (b.delta_sum for b in self._buckets.values()), start=_ZERO
+            )
+            return self.settled_quantity + live_delta
+        if self.provisional_remaining_quantity is not None:
+            live_delta = sum(
+                (
+                    b.delta_sum
+                    for b in self._buckets.values()
+                    if b.min_sequence > self.provisional_remaining_sequence
+                ),
+                start=_ZERO,
+            )
+            return self.provisional_remaining_quantity + live_delta
+        return None
+
+    def quantity_basis(self) -> str:
+        if self.settlement_version > 0:
+            return "settled"
+        if self.provisional_remaining_quantity is not None:
+            return "provisional"
+        return "none"
 
     def recent_consumption_quantity_1h(self) -> Decimal:
         floor_ms = self._latest_event_ms - CONSUMPTION_WINDOW_MS
@@ -224,6 +265,7 @@ class InventoryProjector:
             store_id=store_id,
             ingredient_id=ingredient_id,
             current_quantity_projection=self.current_quantity_projection(),
+            quantity_basis=self.quantity_basis(),
             unit=self.unit or "",
             recent_consumption_quantity_1h=self.recent_consumption_quantity_1h(),
             last_applied_sequence=self.last_applied_sequence,

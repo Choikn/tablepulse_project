@@ -150,6 +150,7 @@ class RealtimePipeline:
             event_time_ms=_epoch_ms(event.occurred_at),
             unit=str(event.data["unit"]),
             as_of=as_of,
+            remaining_quantity=event.data.get("remaining_quantity"),
         )
         if record is None:
             return []
@@ -264,11 +265,9 @@ class RealtimePipeline:
             (store_id, ingredient_id),
             ReconciliationAccumulator(store_id, ingredient_id),
         )
-        # reject 시각을 모른다. "지금"으로 귀속하면 위험하므로 raw에 ingested_at이
-        # 있으면 그걸 쓰고, 없으면 윈도우 카운트에서 뺀다.
-        ingested_ms = _try_ingested_ms(reject.raw)
-        if ingested_ms is not None:
-            acc.observe(ingested_ms, reason)
+        # reject 시각을 모르면 orphan으로 넘긴다 — accumulator가 다음에 닫히는
+        # 윈도우에 outcome과 함께 흡수한다. 카운트에서 유실되지 않는다.
+        acc.observe(_try_ingested_ms(reject.raw), reason)
 
     def _emit(self, writes: list[ProjectionWrite]) -> None:
         for write in writes:

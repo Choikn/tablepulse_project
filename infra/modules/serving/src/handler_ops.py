@@ -1,0 +1,101 @@
+"""GET /api/ops/traceability — 운영자(Admin) System Traceability 뷰.
+
+컴포넌트 상태(CloudWatch) + 5-Min Settlement Timeline + Anomaly 복구 흐름.
+데이터 소스는 CloudWatch 메트릭 + S3 ``ops/`` JSONL (Step Functions API 불필요).
+
+간단 인증: ``OPS_API_KEY`` env가 설정돼 있으면 요청 헤더 ``x-api-key`` 와 일치해야 함.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+import boto3
+
+from serving import ops
+from serving.cloudwatch import component_health
+from serving.opsstore import load_ops
+
+_S3 = None
+_CW = None
+
+
+def _env() -> dict:
+    e = os.environ
+    return {
+        "lake_bucket": e["LAKE_BUCKET"],
+        "api_id": e.get("API_ID", ""),
+        "kinesis_stream": e.get("EVENTS_STREAM_NAME", ""),
+        "flink_app": e.get("FLINK_APPLICATION_NAME", ""),
+        "ddb_table": e["REALTIME_TABLE_NAME"],
+        "lookback_days": int(e.get("OPS_LOOKBACK_DAYS", "2")),
+        "api_key": e.get("OPS_API_KEY", ""),
+    }
+
+
+def _response(status: int, body: dict) -> dict:
+    return {
+        "statusCode": status,
+        "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+        },
+        "body": json.dumps(body, ensure_ascii=False),
+    }
+
+
+def _authorized(event, cfg) -> bool:
+    if not cfg["api_key"]:
+        return True
+    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    return headers.get("x-api-key") == cfg["api_key"]
+
+
+def handler(event, context):  # noqa: ANN001, ARG001
+    global _S3, _CW
+    cfg = _env()
+    if not _authorized(event, cfg):
+        return _response(401, {"error": "unauthorized"})
+
+    if _S3 is None:
+        _S3 = boto3.client("s3")
+    if _CW is None:
+        _CW = boto3.client("cloudwatch")
+
+    # 컴포넌트 상태 (실패해도 뷰는 반환)
+    try:
+        components = component_health(
+            _CW,
+            api_id=cfg["api_id"],
+            kinesis_stream=cfg["kinesis_stream"],
+            flink_app=cfg["flink_app"],
+            ddb_table=cfg["ddb_table"],
+        )
+    except Exception as exc:  # noqa: BLE001
+        components = {"error": str(exc)[:200]}
+
+    docs = load_ops(_S3, cfg["lake_bucket"], lookback_days=cfg["lookback_days"])
+    recon = docs["reconciliation_result"]
+    anomalies = docs["data_quality_anomaly"]
+    settlements = docs["settlement_history"]
+
+    body = {
+        "components": components,
+        "reconciliation": ops.summarize_reconciliation(recon),
+        "settlement_timeline": ops.build_settlement_timeline(
+            settlements, recon, anomalies
+        ),
+        "anomaly_recoveries": ops.build_anomaly_recoveries(
+            anomalies, settlements, recon
+        ),
+        "_meta": {
+            "lookback_days": cfg["lookback_days"],
+            "ops_docs": {
+                "reconciliation_result": len(recon),
+                "data_quality_anomaly": len(anomalies),
+                "settlement_history": len(settlements),
+            },
+        },
+    }
+    return _response(200, body)

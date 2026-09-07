@@ -9,6 +9,12 @@ tracker는 contiguous frontier(`last_contiguous_sequence`)를 유지하고, 그�
 GAP_PENDING → CONFIRMED_GAP 으로 승격한다. 늦게 온 이벤트를 버리지 않는다:
 누락 시퀀스가 결국 도착하면 frontier가 앞으로 drain된다(self-healing). settlement
 역시 :meth:`apply_settlement` 로 frontier를 앞으로 밀 수 있다.
+
+콜드스타트: keyed state가 빈 채로(savepoint 복원 없이, 또는 처음 보는 키) 이미
+진행 중인 비즈니스 스트림에 합류하면 첫 시퀀스는 1이 아니다. 오퍼레이터 합류
+이전 시퀀스는 realtime projection의 책임이 아니므로(authoritative 이력은
+Bronze/Silver, projection은 재생성 가능) 처음 관측한 시퀀스의 직전을 frontier로
+채택하고 거기서부터 연속성을 추적한다.
 """
 
 from __future__ import annotations
@@ -50,6 +56,16 @@ class SequenceTracker:
     ) -> ObserveResult:
         if sequence <= 0:
             raise ValueError("sequence must be positive")
+
+        # 콜드스타트 baseline 채택: 아직 아무것도 관측/정산하지 않은 tracker가
+        # 첫 시퀀스를 보면 그 직전을 frontier로 삼는다. 첫 시퀀스가 1이면
+        # (진짜 스트림 시작) 변화 없음.
+        if (
+            self.max_seen_sequence == 0
+            and self.last_contiguous_sequence == 0
+            and not self._pending
+        ):
+            self.last_contiguous_sequence = sequence - 1
 
         if sequence <= self.last_contiguous_sequence or sequence in self._pending:
             return ObserveResult(True, (), False)

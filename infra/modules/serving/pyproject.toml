@@ -1,0 +1,28 @@
+[project]
+name = "tablepulse-serving"
+version = "0.1.0"
+description = "점주 UI 서빙 Lambda (dashboard + ask/Bedrock router)"
+requires-python = ">=3.12"
+# Lambda 런타임(python3.12)이 boto3 제공 → zip 번들엔 의존성 없음
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.12.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/serving/router.py" = ["E501"]
+"tests/**" = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
