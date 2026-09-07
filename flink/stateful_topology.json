@@ -1,0 +1,11 @@
+{
+  "contract_version": 1,
+  "operators": [
+    {"logical_name": "event-dedup", "uid": "tablepulse.dedup.v1", "state_descriptors": ["dedup_seen"], "key_by": "event_id"},
+    {"logical_name": "inventory-projector", "uid": "tablepulse.inventory-projector.v1", "state_descriptors": ["inventory_projector"], "key_by": "store_id+ingredient_id"},
+    {"logical_name": "purchase-order-projector", "uid": "tablepulse.purchase-order-projector.v1", "state_descriptors": ["purchase_order_projector"], "key_by": "purchase_order_id"},
+    {"logical_name": "store-sales", "uid": "tablepulse.store-sales.v1", "state_descriptors": ["store_sales"], "key_by": "store_id"},
+    {"logical_name": "menu-sales", "uid": "tablepulse.menu-sales.v1", "state_descriptors": ["menu_sales"], "key_by": "store_id+menu_id"},
+    {"logical_name": "reconciliation", "uid": "tablepulse.reconciliation.v1", "state_descriptors": ["recon_acc", "recon_tracker", "recon_open_windows"], "key_by": "store_id+ingredient_id"}
+  ]
+}
