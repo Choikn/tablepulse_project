@@ -61,7 +61,7 @@ def test_menu_ctas_uses_order_items_and_does_not_apply_consumption_filter() -> N
     assert "area_id, entity_id AS menu_id" in sql
 
 
-def test_periodic_ctas_uses_rolling_window_without_source_or_run_filter() -> None:
+def test_periodic_ctas_excludes_synthetic_demo_runs() -> None:
     sql = build_baseline_ctas(
         _spec("store_menu_sales_baseline"),
         database="tablepulse_dev_lake",
@@ -74,7 +74,7 @@ def test_periodic_ctas_uses_rolling_window_without_source_or_run_filter() -> Non
     assert "occurred_at >= from_iso8601_timestamp" in sql
     assert "occurred_at < from_iso8601_timestamp" in sql
     assert "source = 'historical-generator'" not in sql
-    assert "run_id =" not in sql
+    assert "run_id NOT LIKE 'recon-demo-%'" in sql
     assert (
         "CREATE TABLE tablepulse_dev_lake.store_menu_sales_baseline__periodic_1"
         in sql
@@ -103,6 +103,7 @@ def test_periodic_coverage_is_window_scoped_and_source_independent() -> None:
     )
     assert "from_iso8601_timestamp" in sql
     assert "source = 'historical-generator'" not in sql
+    assert "run_id NOT LIKE 'recon-demo-%'" in sql
 
 
 def test_cohort_ctas_uses_existing_store_size_and_explicit_seat_buckets() -> None:

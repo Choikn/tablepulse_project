@@ -7,6 +7,11 @@ from dataclasses import dataclass
 
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
+# Reconciliation demo identities are synthetic and do not have a PostgreSQL
+# reference snapshot row. They remain in Bronze/Silver for recovery demos, but
+# must not become Periodic Gold input.
+_PERIODIC_DEMO_EXCLUSION = "AND (run_id IS NULL OR run_id NOT LIKE 'recon-demo-%')"
+
 SEAT_COUNT_BUCKET_SQL = """CASE
     WHEN r.seat_count <= 20 THEN '00_20'
     WHEN r.seat_count <= 40 THEN '21_40'
@@ -71,6 +76,7 @@ WITH orders AS (
   FROM {_table_name(database_name, 'fact_order')}
   WHERE occurred_at >= from_iso8601_timestamp('{start}')
     AND occurred_at < from_iso8601_timestamp('{end}')
+    {_PERIODIC_DEMO_EXCLUSION}
   GROUP BY 1, 2
 ), items AS (
   SELECT date(occurred_at AT TIME ZONE 'Asia/Seoul') AS business_date,
@@ -78,6 +84,7 @@ WITH orders AS (
   FROM {_table_name(database_name, 'fact_order_item')}
   WHERE occurred_at >= from_iso8601_timestamp('{start}')
     AND occurred_at < from_iso8601_timestamp('{end}')
+    {_PERIODIC_DEMO_EXCLUSION}
   GROUP BY 1, 2
 )
 SELECT o.business_date, o.store_id, o.order_count,
@@ -312,10 +319,12 @@ FROM (
   SELECT DISTINCT store_id FROM {_table_name(database_name, "fact_inventory_movement")}
   WHERE occurred_at >= from_iso8601_timestamp('{start}')
     AND occurred_at < from_iso8601_timestamp('{end}')
+    {_PERIODIC_DEMO_EXCLUSION}
   UNION
   SELECT DISTINCT store_id FROM {_table_name(database_name, "fact_order_item")}
   WHERE occurred_at >= from_iso8601_timestamp('{start}')
     AND occurred_at < from_iso8601_timestamp('{end}')
+    {_PERIODIC_DEMO_EXCLUSION}
 ) f
 LEFT JOIN {_table_name(database_name, "tre45_reference_store")} r
   ON r.store_id = f.store_id
@@ -346,6 +355,7 @@ def periodic_inventory_settlement_query(
 FROM {_table_name(database_name, "fact_inventory_movement")}
 WHERE occurred_at >= from_iso8601_timestamp('{start}')
   AND occurred_at < from_iso8601_timestamp('{end}')
+  {_PERIODIC_DEMO_EXCLUSION}
 ORDER BY store_id, ingredient_id, inventory_sequence"""
 
 
@@ -364,7 +374,7 @@ def _source_ctes(
             f"occurred_at >= from_iso8601_timestamp('{start}') "
             f"AND occurred_at < from_iso8601_timestamp('{_sql_literal(as_of)}')"
         )
-        lineage_filter = ""
+        lineage_filter = _PERIODIC_DEMO_EXCLUSION
     else:
         assert historical_run_id is not None
         run_id = _sql_literal(historical_run_id)

@@ -63,7 +63,7 @@ resource "aws_iam_role_policy" "gold_serving_materialization" {
       {
         Sid      = "PublishPeriodicSettlements"
         Effect   = "Allow"
-        Action   = ["kinesis:PutRecord"]
+        Action   = ["kinesis:PutRecord", "kinesis:PutRecords"]
         Resource = var.settlement_stream_arn
       }
     ]
