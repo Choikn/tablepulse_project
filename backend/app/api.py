@@ -30,7 +30,8 @@ from backend.app.schemas import (
     ReceiptResponse,
 )
 from backend.app.service import OperationalApiError, OperationalStateService
-from fastapi import APIRouter, Header
+from backend.app.state import PurchaseOrderStatus
+from fastapi import APIRouter, Header, Query
 
 
 def create_router(
@@ -166,7 +167,12 @@ def create_router(
         responses=errors,
         summary="Read Runtime purchase orders for a Store",
     )
-    def purchase_orders(store_id: str) -> PurchaseOrdersResponse:
+    def purchase_orders(
+        store_id: str,
+        status: Annotated[PurchaseOrderStatus | None, Query()] = None,
+        ingredient_id: Annotated[list[str] | None, Query()] = None,
+        latest: Annotated[bool, Query()] = False,
+    ) -> PurchaseOrdersResponse:
         return PurchaseOrdersResponse(
             store_id=store_id,
             purchase_orders=[
@@ -181,7 +187,12 @@ def create_router(
                     status=item.status,
                     received_at=item.received_at,
                 )
-                for item in service.purchase_orders_for(store_id)
+                for item in service.purchase_orders_for(
+                    store_id,
+                    status=status,
+                    ingredient_ids=(tuple(ingredient_id) if ingredient_id else None),
+                    latest=latest,
+                )
             ],
         )
 

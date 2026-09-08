@@ -112,6 +112,50 @@ def test_anomaly_recovery_unresolved_gap_stops_at_step1() -> None:
     assert recs[0]["outcome"] == "unresolved_gap"
 
 
+def test_stale_gap_is_resolved_by_existing_settlement() -> None:
+    gap_anom = {
+        **ANOMALY,
+        "anomaly_type": "UNRESOLVED_GAP",
+        "observed": None,
+        "expected": None,
+    }
+    detect = {
+        **DETECT,
+        "run_id": RUN,
+        "keys": [
+            {
+                "store_id": "STORE-001",
+                "ingredient_id": "ING-002",
+                "bronze_max_sequence": 2130,
+                "bronze_raw_record_count": 100,
+                "flink_raw_source_count": 95,
+                "flink_accounted_count": 95,
+            }
+        ],
+    }
+    later_settlement = {
+        **SETTLEMENT,
+        "run_id": "recon-later",
+        "settled_sequence": 2130,
+        "settled_quantity": "18000",
+    }
+
+    timeline = ops.build_settlement_timeline(
+        [later_settlement], [detect], [gap_anom]
+    )
+    resolved_gap = next(row for row in timeline if row["run_id"] == RUN)
+    assert resolved_gap["status"] == "RESOLVED"
+    assert resolved_gap["settled_sequence"] == 2130
+    assert resolved_gap["resolution"] == "later_settlement"
+
+    recoveries = ops.build_anomaly_recoveries(
+        [gap_anom], [later_settlement], [detect]
+    )
+    assert recoveries[0]["step1_detect"]["observed"]["bronze_raw_record_count"] == 100
+    assert recoveries[0]["outcome"] == "resolved_by_later_settlement"
+    assert recoveries[0]["superseding_settlement"]["run_id"] == "recon-later"
+
+
 def test_manual_runs_hidden_by_default() -> None:
     manual_anom = {**ANOMALY, "run_id": "manual-002", "anomaly_type": "UNRESOLVED_GAP"}
     manual_settle = {**SETTLEMENT, "run_id": "manual-003"}

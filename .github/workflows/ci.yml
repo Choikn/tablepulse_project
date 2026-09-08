@@ -37,6 +37,7 @@ jobs:
             realtime: ${{ steps.filter.outputs.realtime }}
             application-batch: ${{ steps.filter.outputs.application-batch }}
             application-runtime: ${{ steps.filter.outputs.application-runtime }}
+            serving: ${{ steps.filter.outputs.serving }}
 
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -62,9 +63,14 @@ jobs:
                       application-batch:
                       - 'infra/stacks/application-batch/**'
                       - 'infra/modules/**'
+
                       application-runtime:
                       - 'infra/stacks/application-runtime/**'
                       - 'infra/modules/**'
+
+                      serving:
+                      - 'infra/stacks/serving/**'
+                      - 'infra/modules/serving/**'
 
     backend-test:
         name: Backend · test / lint
@@ -136,6 +142,30 @@ jobs:
               working-directory: flink
               run: uv run pytest -v
 
+    serving-test:
+        name: Serving Lambda · test / lint
+        needs: changes
+        if: needs.changes.outputs.serving == 'true'
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+            - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+              with:
+                  version: "latest"
+
+            - name: Install dependencies
+              working-directory: infra/modules/serving
+              run: uv sync --dev
+
+            - name: Ruff lint
+              working-directory: infra/modules/serving
+              run: uv run ruff check src tests
+
+            - name: Pytest
+              working-directory: infra/modules/serving
+              run: uv run pytest -v
+
     terraform:
         name: Terraform · ${{ matrix.stack }}
         needs: changes
@@ -145,7 +175,8 @@ jobs:
                 needs.changes.outputs.foundation == 'true' ||
                 needs.changes.outputs.realtime == 'true' ||
                 needs.changes.outputs.application-batch == 'true' ||
-                needs.changes.outputs.application-runtime == 'true'
+                needs.changes.outputs.application-runtime == 'true' ||
+                needs.changes.outputs.serving == 'true'
             )
         runs-on: ubuntu-latest
         env:
@@ -158,6 +189,7 @@ jobs:
                     - realtime
                     - application-runtime
                     - application-batch
+                    - serving
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
             - name: Check whether stack changed
@@ -176,6 +208,9 @@ jobs:
                       ;;
                   application-runtime)
                       changed="${{ needs.changes.outputs.application-runtime }}"
+                      ;;
+                  serving)
+                      changed="${{ needs.changes.outputs.serving }}"
                       ;;
                   esac
 
@@ -213,5 +248,3 @@ jobs:
               if: steps.gate.outputs.run == 'true'
               working-directory: infra/stacks/${{ matrix.stack }}
               run: terraform plan -input=false -no-color
-
-              

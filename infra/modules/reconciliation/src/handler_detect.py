@@ -108,6 +108,11 @@ def handler(event, context):  # noqa: ANN001, ARG001
                         "window_start": w_start.isoformat(),
                         "window_end": w_end.isoformat(),
                         "safe_cutoff_hint": kr.safe_cutoff_hint,
+                        "observed": _observed(kr),
+                        "expected": {
+                            "transport": "bronze_raw == flink_raw",
+                            "gaps": 0,
+                        },
                         "reasons": kr.reasons,
                     }
                 ),

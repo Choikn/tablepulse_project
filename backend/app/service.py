@@ -170,8 +170,31 @@ class OperationalStateService:
             for item in self._active_store_menus(store_id)
         )
 
-    def purchase_orders_for(self, store_id: str) -> tuple[PurchaseOrderView, ...]:
+    def purchase_orders_for(
+        self,
+        store_id: str,
+        status: PurchaseOrderStatus | None = None,
+        ingredient_ids: tuple[str, ...] | None = None,
+        latest: bool = False,
+    ) -> tuple[PurchaseOrderView, ...]:
         state = self._validated_state(store_id)
+        records = [
+            item
+            for item in state.purchase_orders
+            if item.store_id == store_id
+            and (status is None or item.status is status)
+            and (ingredient_ids is None or item.ingredient_id in ingredient_ids)
+        ]
+        if latest:
+            latest_by_ingredient = {}
+            for item in records:
+                current = latest_by_ingredient.get(item.ingredient_id)
+                if current is None or (
+                    item.ordered_at,
+                    item.purchase_order_id,
+                ) > (current.ordered_at, current.purchase_order_id):
+                    latest_by_ingredient[item.ingredient_id] = item
+            records = list(latest_by_ingredient.values())
         return tuple(
             PurchaseOrderView(
                 item.purchase_order_id,
@@ -185,7 +208,7 @@ class OperationalStateService:
                 item.received_at,
             )
             for item in sorted(
-                (item for item in state.purchase_orders if item.store_id == store_id),
+                records,
                 key=lambda item: (item.expected_at, item.purchase_order_id),
             )
         )

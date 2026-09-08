@@ -1,7 +1,8 @@
 """GET /api/dashboard — 점주 대시보드 데이터.
 
 DynamoDB realtime projection(Query PK=STORE#<store_id>) + S3 reference JSON을 읽어
-Decision Layer v1 값(품절 위험/발주 추천)을 계산해 내려준다. VPC/PostgreSQL 불필요.
+Decision Layer v1 값(품절 위험/발주 추천)을 계산한다. PO 상태는 private Backend에서
+함께 읽어 하나의 응답으로 반환하므로 프론트엔드가 중간 상태를 렌더링하지 않는다.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from datetime import UTC, datetime
 import boto3
 
 from serving import dynamo
+from serving.backend_client import BackendApiError, get_purchase_orders
 from serving.clients import load_reference
 from serving.config import Config
 from serving.decision_serving import build_decision_payload
@@ -93,6 +95,31 @@ def handler(event, context):  # noqa: ANN001, ARG001
         for item in body["ingredients"]
         if item.get("recommended_quantity") is not None
     ]
+    reorder_ingredient_ids = tuple(
+        item["ingredient_id"] for item in body["reorder"] if item["ingredient_id"]
+    )
+    try:
+        purchase_orders = (
+            get_purchase_orders(
+                cfg.decision_api_base_url,
+                cfg.store_id,
+                reorder_ingredient_ids,
+                timeout=min(cfg.decision_api_timeout_seconds, 12),
+            )
+            if reorder_ingredient_ids
+            else []
+        )
+    except BackendApiError as exc:
+        _LOG.exception("dashboard purchase-order lookup failed")
+        return _response(
+            exc.status_code,
+            {
+                "detail": "purchase-order state is unavailable",
+                "code": "PO_STATE_UNAVAILABLE",
+            },
+        )
+    # Return one latest PO per reorder ingredient, including RECEIVED status.
+    body["purchase_orders"] = purchase_orders
     body["decision_status"] = "OK"
     body["_meta"]["decision_source"] = "TRE-39_DECISION_CORE"
     return _response(200, body)
@@ -133,6 +160,7 @@ def _dashboard_shell(
         "menus": sorted(menus, key=lambda item: item["sales_amount"], reverse=True),
         "ingredients": [],
         "reorder": [],
+        "purchase_orders": [],
         "_meta": {
             "ingredients_settled": sum(
                 1 for i in parsed["inventory"] if i["settlement_version"] > 0

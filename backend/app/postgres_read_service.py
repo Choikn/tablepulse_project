@@ -108,17 +108,33 @@ class PostgresOperationalReadService:
             for store_menu in self._active_store_menus(store_id)
         )
 
-    def purchase_orders_for(self, store_id: str) -> tuple[PurchaseOrderView, ...]:
+    def purchase_orders_for(
+        self,
+        store_id: str,
+        status: PurchaseOrderStatus | None = None,
+        ingredient_ids: tuple[str, ...] | None = None,
+        latest: bool = False,
+    ) -> tuple[PurchaseOrderView, ...]:
         with self._session_factory() as session:
             self._validate_store(session, store_id)
-            records = session.scalars(
-                select(PurchaseOrderRecord)
-                .where(PurchaseOrderRecord.store_id == store_id)
-                .order_by(
+            filters = [PurchaseOrderRecord.store_id == store_id]
+            if status is not None:
+                filters.append(PurchaseOrderRecord.status == status.value)
+            if ingredient_ids is not None:
+                filters.append(PurchaseOrderRecord.ingredient_id.in_(ingredient_ids))
+            query = select(PurchaseOrderRecord).where(*filters)
+            if latest:
+                query = query.distinct(PurchaseOrderRecord.ingredient_id).order_by(
+                    PurchaseOrderRecord.ingredient_id,
+                    PurchaseOrderRecord.ordered_at.desc(),
+                    PurchaseOrderRecord.purchase_order_id.desc(),
+                )
+            else:
+                query = query.order_by(
                     PurchaseOrderRecord.expected_at,
                     PurchaseOrderRecord.purchase_order_id,
                 )
-            ).all()
+            records = session.scalars(query).all()
         return tuple(
             PurchaseOrderView(
                 record.purchase_order_id,

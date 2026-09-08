@@ -60,6 +60,7 @@ jobs:
             backend: ${{ steps.filter.outputs.backend }}
             generator: ${{ steps.filter.outputs.generator }}
             application_runtime: ${{ steps.filter.outputs.application_runtime }}
+            serving: ${{ steps.filter.outputs.serving }}
             flink: ${{ steps.filter.outputs.flink }}
             realtime: ${{ steps.filter.outputs.realtime }}
 
@@ -80,6 +81,9 @@ jobs:
                       application_runtime:
                         - 'infra/stacks/application-runtime/**'
                         - 'infra/modules/application-runtime/**'
+
+                      serving:
+                        - 'infra/stacks/serving/**'
                         - 'infra/modules/serving/**'
 
                       flink:
@@ -663,4 +667,59 @@ jobs:
                     echo "- Full application-runtime Terraform plan/apply completed."
                     echo "- Terraform refresh enabled."
                     echo "- Targeted apply not used."
+                  } >> "$GITHUB_STEP_SUMMARY"
+
+    deploy-serving:
+        name: Deploy serving API and CloudFront infrastructure
+        needs: changes
+        if: >
+            github.event_name == 'workflow_dispatch' ||
+            needs.changes.outputs.serving == 'true'
+        runs-on: ubuntu-latest
+
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+            - name: Configure serving deployment credentials
+              uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
+              with:
+                  role-to-assume: ${{ env.AWS_RUNTIME_DEPLOY_ROLE_ARN }}
+                  aws-region: ${{ env.AWS_REGION }}
+
+            - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+              with:
+                  terraform_version: "1.11.0"
+                  terraform_wrapper: false
+
+            - name: Initialise serving Terraform
+              working-directory: infra/stacks/serving
+              run: terraform init -input=false -lockfile=readonly
+
+            - name: Plan serving infrastructure
+              working-directory: infra/stacks/serving
+              run: |
+                  terraform plan -input=false -no-color -out=tfplan
+                  terraform show -no-color tfplan
+
+                  pure_delete_count="$(
+                    terraform show -json tfplan |
+                      jq '[.resource_changes[]? | select(.change.actions == ["delete"])] | length'
+                  )"
+
+                  if [ "$pure_delete_count" -ne 0 ]; then
+                    echo "Refusing serving deployment containing ${pure_delete_count} pure delete action(s)." >&2
+                    exit 1
+                  fi
+
+            - name: Apply serving infrastructure
+              working-directory: infra/stacks/serving
+              run: terraform apply -input=false -auto-approve tfplan
+
+            - name: Publish serving deployment summary
+              run: |
+                  {
+                    echo "## Serving deployment"
+                    echo
+                    echo "- API Gateway, serving Lambdas, and CloudFront Terraform apply completed."
+                    echo "- Pure-delete guard passed."
                   } >> "$GITHUB_STEP_SUMMARY"

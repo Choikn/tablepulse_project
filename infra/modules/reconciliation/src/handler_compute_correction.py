@@ -72,6 +72,8 @@ def handler(event, context):  # noqa: ANN001, ARG001
                     window_start=w_start,
                     anomaly_type="UNRESOLVED_GAP",
                     reasons=[result.reason or "no_contiguous_progress"],
+                    observed=event.get("observed"),
+                    expected=event.get("expected"),
                     safe_cutoff_hint=event.get("safe_cutoff_hint"),
                     escalate=True,
                 )

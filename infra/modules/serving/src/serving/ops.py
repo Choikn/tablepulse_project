@@ -53,6 +53,70 @@ def _verify_index(recon_docs: list[dict]) -> dict[tuple[str, str, str], dict]:
     return idx
 
 
+def _detect_index(recon_docs: list[dict]) -> dict[tuple[str, str, str], dict]:
+    """(run_id, store_id, ingredient_id) → detect key evidence."""
+    idx: dict[tuple[str, str, str], dict] = {}
+    for doc in recon_docs:
+        if doc.get("phase") != "detect":
+            continue
+        run_id = str(doc.get("run_id", ""))
+        for key in doc.get("keys", []):
+            identity = (
+                run_id,
+                str(key.get("store_id", "")),
+                str(key.get("ingredient_id", "")),
+            )
+            idx[identity] = key
+    return idx
+
+
+def _superseding_settlement(
+    anomaly: dict,
+    detect_key: dict | None,
+    settlements_by_identity: dict[tuple[str, str], list[dict]],
+) -> dict | None:
+    """Return a later settlement that already covers an unresolved anomaly.
+
+    A reconciliation window can be detected before an earlier correction finishes,
+    or be processed after another run has already advanced the same checkpoint.
+    In that case ComputeCorrection correctly emits no second settlement, but the
+    old anomaly must not remain displayed as an active GAP.
+    """
+    if anomaly.get("anomaly_type") != "UNRESOLVED_GAP" or detect_key is None:
+        return None
+    max_sequence = detect_key.get("bronze_max_sequence")
+    if max_sequence in (None, ""):
+        return None
+    try:
+        required_sequence = int(max_sequence)
+    except (TypeError, ValueError):
+        return None
+    identity = (str(anomaly.get("store_id", "")), str(anomaly.get("ingredient_id", "")))
+    candidates = settlements_by_identity.get(identity, [])
+    covered = [
+        settlement
+        for settlement in candidates
+        if _as_int(settlement.get("settled_sequence")) >= required_sequence
+    ]
+    if not covered:
+        return None
+    return max(
+        covered,
+        key=lambda settlement: (
+            _as_int(settlement.get("settled_sequence")),
+            _as_int(settlement.get("settlement_version")),
+            str(settlement.get("emitted_at") or settlement.get("settled_at") or ""),
+        ),
+    )
+
+
+def _as_int(value: object, default: int = -1) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _settlement_status(settlement: dict, verify: dict | None) -> str:
     if verify is None:
         return "PENDING"
@@ -67,9 +131,6 @@ def build_settlement_timeline(
     limit: int = 40,
     include_test_runs: bool = False,
 ) -> list[dict]:
-    verify_idx = _verify_index(recon_docs)
-    rows: list[dict] = []
-
     if not include_test_runs:
         settlement_docs = [
             s for s in settlement_docs if not _is_test_run(s.get("run_id"))
@@ -77,6 +138,17 @@ def build_settlement_timeline(
         anomaly_docs = [
             a for a in anomaly_docs if not _is_test_run(a.get("run_id"))
         ]
+
+    verify_idx = _verify_index(recon_docs)
+    detect_idx = _detect_index(recon_docs)
+    settlements_by_identity: dict[tuple[str, str], list[dict]] = {}
+    for settlement in settlement_docs:
+        identity = (
+            str(settlement.get("store_id", "")),
+            str(settlement.get("ingredient_id", "")),
+        )
+        settlements_by_identity.setdefault(identity, []).append(settlement)
+    rows: list[dict] = []
 
     seen: set[tuple[str, str, str]] = set()
     for s in settlement_docs:
@@ -122,21 +194,43 @@ def build_settlement_timeline(
         )
         if key in seen:
             continue
+        detect_key = detect_idx.get(key)
+        superseding = _superseding_settlement(
+            a, detect_key, settlements_by_identity
+        )
         rows.append(
             {
                 "run_id": key[0],
                 "at": a.get("detected_at"),
                 "store_id": key[1],
                 "ingredient_id": key[2],
-                "status": "GAP"
-                if a.get("anomaly_type") == "UNRESOLVED_GAP"
-                else "FAILED",
+                "status": (
+                    "RESOLVED"
+                    if superseding is not None
+                    else (
+                        "GAP"
+                        if a.get("anomaly_type") == "UNRESOLVED_GAP"
+                        else "FAILED"
+                    )
+                ),
                 "prev_settled_sequence": None,
-                "settled_sequence": None,
-                "settled_quantity": None,
-                "settlement_version": None,
+                "settled_sequence": (
+                    superseding.get("settled_sequence") if superseding else None
+                ),
+                "settled_quantity": (
+                    superseding.get("settled_quantity") if superseding else None
+                ),
+                "settlement_version": (
+                    superseding.get("settlement_version") if superseding else None
+                ),
                 "conflict": False,
                 "reasons": a.get("reasons", []),
+                "resolution": (
+                    "later_settlement" if superseding is not None else None
+                ),
+                "resolved_by_run_id": (
+                    superseding.get("run_id") if superseding else None
+                ),
             }
         )
 
@@ -156,7 +250,11 @@ def build_anomaly_recoveries(
         anomaly_docs = [
             a for a in anomaly_docs if not _is_test_run(a.get("run_id"))
         ]
+        settlement_docs = [
+            s for s in settlement_docs if not _is_test_run(s.get("run_id"))
+        ]
     verify_idx = _verify_index(recon_docs)
+    detect_idx = _detect_index(recon_docs)
     settle_idx: dict[tuple[str, str, str], dict] = {
         (
             str(s.get("run_id", "")),
@@ -165,6 +263,13 @@ def build_anomaly_recoveries(
         ): s
         for s in settlement_docs
     }
+    settlements_by_identity: dict[tuple[str, str], list[dict]] = {}
+    for settlement in settlement_docs:
+        identity = (
+            str(settlement.get("store_id", "")),
+            str(settlement.get("ingredient_id", "")),
+        )
+        settlements_by_identity.setdefault(identity, []).append(settlement)
 
     out: list[dict] = []
     for a in anomaly_docs:
@@ -174,6 +279,27 @@ def build_anomaly_recoveries(
         key = (run_id, store_id, ingredient_id)
         settlement = settle_idx.get(key)
         verify = verify_idx.get(key)
+        detect_key = detect_idx.get(key)
+        superseding = _superseding_settlement(
+            a, detect_key, settlements_by_identity
+        )
+        observed = a.get("observed")
+        expected = a.get("expected")
+        if detect_key is not None:
+            observed = observed or {
+                name: detect_key.get(name)
+                for name in (
+                    "bronze_raw_record_count",
+                    "flink_raw_source_count",
+                    "flink_accounted_count",
+                    "flink_unresolved_gap_count",
+                )
+                if detect_key.get(name) is not None
+            }
+            expected = expected or {
+                "transport": "bronze_raw == flink_raw",
+                "gaps": 0,
+            }
 
         out.append(
             {
@@ -187,8 +313,8 @@ def build_anomaly_recoveries(
                 # Step 1 — detect: Bronze vs Flink 카운트 불일치
                 "step1_detect": {
                     "reasons": a.get("reasons", []),
-                    "observed": a.get("observed"),
-                    "expected": a.get("expected"),
+                    "observed": observed,
+                    "expected": expected,
                     "safe_cutoff_hint": a.get("safe_cutoff_hint"),
                 },
                 # Step 2 — ComputeCorrection: Athena over S3 Bronze → cutoff
@@ -224,7 +350,20 @@ def build_anomaly_recoveries(
                     ),
                     "resolved": verify.get("resolved"),
                 },
-                "outcome": _recovery_outcome(a, settlement, verify),
+                "outcome": _recovery_outcome(a, settlement, verify, superseding),
+                "superseding_settlement": (
+                    None
+                    if superseding is None
+                    else {
+                        "run_id": superseding.get("run_id"),
+                        "settled_sequence": superseding.get("settled_sequence"),
+                        "settled_quantity": superseding.get("settled_quantity"),
+                        "settlement_version": superseding.get(
+                            "settlement_version"
+                        ),
+                        "emitted_at": superseding.get("emitted_at"),
+                    }
+                ),
             }
         )
 
@@ -233,8 +372,13 @@ def build_anomaly_recoveries(
 
 
 def _recovery_outcome(
-    anomaly: dict, settlement: dict | None, verify: dict | None
+    anomaly: dict,
+    settlement: dict | None,
+    verify: dict | None,
+    superseding: dict | None = None,
 ) -> str:
+    if superseding is not None:
+        return "resolved_by_later_settlement"
     if anomaly.get("anomaly_type") == "UNRESOLVED_GAP":
         return "unresolved_gap"  # cutoff 전진 불가 → settlement 발행 안 함
     if settlement is None:

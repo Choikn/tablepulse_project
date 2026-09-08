@@ -306,7 +306,7 @@ resource "aws_iam_role_policy" "decision" {
 ########################################
 
 resource "aws_cloudwatch_log_group" "lambda" {
-  for_each          = toset(["dashboard", "ask", "ops", "decision", "purchase-order"])
+  for_each          = toset(["dashboard", "ask", "ops", "decision", "purchase-order", "purchase-order-receive"])
   name              = "/aws/lambda/${local.name_prefix}-store-${each.key}"
   retention_in_days = var.log_retention_days
 }
@@ -442,6 +442,36 @@ resource "aws_lambda_function" "purchase_order" {
   depends_on = [aws_iam_role_policy.lambda]
 }
 
+resource "aws_lambda_function" "purchase_order_receive" {
+  function_name    = "${local.name_prefix}-store-purchase-order-receive"
+  role             = aws_iam_role.lambda.arn
+  runtime          = var.lambda_runtime
+  handler          = "handler_purchase_order_receive.handler"
+  filename         = data.archive_file.lambda.output_path
+  source_code_hash = data.archive_file.lambda.output_base64sha256
+  timeout          = 15
+  memory_size      = 256
+
+  dynamic "vpc_config" {
+    for_each = var.vpc_id != "" ? [1] : []
+    content {
+      subnet_ids         = var.private_subnet_ids
+      security_group_ids = [aws_security_group.dashboard_vpc[0].id]
+    }
+  }
+
+  environment {
+    variables = local.lambda_env
+  }
+
+  logging_config {
+    log_format = "Text"
+    log_group  = aws_cloudwatch_log_group.lambda["purchase-order-receive"].name
+  }
+
+  depends_on = [aws_iam_role_policy.lambda]
+}
+
 ########################################
 # API Gateway (HTTP API) — /api/dashboard, /api/ask, /api/ops/traceability
 # CloudFront가 /api/* 를 prefix 그대로 전달하므로 route도 /api/ 접두어 사용
@@ -500,6 +530,13 @@ resource "aws_apigatewayv2_integration" "purchase_order" {
   payload_format_version = "2.0"
 }
 
+resource "aws_apigatewayv2_integration" "purchase_order_receive" {
+  api_id                 = aws_apigatewayv2_api.api.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.purchase_order_receive.invoke_arn
+  payload_format_version = "2.0"
+}
+
 resource "aws_apigatewayv2_route" "dashboard" {
   api_id    = aws_apigatewayv2_api.api.id
   route_key = "GET /api/dashboard"
@@ -528,6 +565,12 @@ resource "aws_apigatewayv2_route" "purchase_order" {
   api_id    = aws_apigatewayv2_api.api.id
   route_key = "POST /api/stores/{store_id}/purchase-orders"
   target    = "integrations/${aws_apigatewayv2_integration.purchase_order.id}"
+}
+
+resource "aws_apigatewayv2_route" "purchase_order_receive" {
+  api_id    = aws_apigatewayv2_api.api.id
+  route_key = "POST /api/stores/{store_id}/purchase-orders/{purchase_order_id}/receive"
+  target    = "integrations/${aws_apigatewayv2_integration.purchase_order_receive.id}"
 }
 
 resource "aws_lambda_permission" "dashboard" {
@@ -566,6 +609,14 @@ resource "aws_lambda_permission" "purchase_order" {
   statement_id  = "AllowAPIGatewayInvokePurchaseOrder"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.purchase_order.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/*/*"
+}
+
+resource "aws_lambda_permission" "purchase_order_receive" {
+  statement_id  = "AllowAPIGatewayInvokePurchaseOrderReceive"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.purchase_order_receive.function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/*/*"
 }

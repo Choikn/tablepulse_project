@@ -510,8 +510,206 @@ resource "aws_iam_role_policy" "github_actions_runtime_deploy" {
   policy = data.aws_iam_policy_document.github_actions_runtime_deploy.json
 }
 
+# Serving uses a customer-managed policy because IAM's 10 KB limit applies to
+# the combined inline policies on a role, not only to each policy separately.
+data "aws_iam_policy_document" "github_actions_serving_deploy" {
+  statement {
+    sid    = "ServingLambda"
+    effect = "Allow"
+    actions = [
+      "lambda:AddPermission", "lambda:CreateFunction", "lambda:DeleteFunction",
+      "lambda:GetFunction", "lambda:PublishVersion", "lambda:RemovePermission",
+      "lambda:TagResource", "lambda:UntagResource", "lambda:UpdateFunctionCode",
+      "lambda:UpdateFunctionConfiguration",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "ServingApiGateway"
+    effect = "Allow"
+    actions = [
+      "apigateway:DELETE", "apigateway:GET", "apigateway:PATCH",
+      "apigateway:POST", "apigateway:PUT", "apigateway:TagResource",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "ServingCloudFront"
+    effect = "Allow"
+    actions = [
+      "cloudfront:CreateDistribution", "cloudfront:CreateOriginAccessControl",
+      "cloudfront:DeleteDistribution", "cloudfront:DeleteOriginAccessControl",
+      "cloudfront:GetDistribution", "cloudfront:GetOriginAccessControl",
+      "cloudfront:ListDistributions", "cloudfront:TagResource",
+      "cloudfront:UntagResource", "cloudfront:UpdateDistribution",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "ServingSiteBucket"
+    effect = "Allow"
+    actions = [
+      "s3:CreateBucket", "s3:DeleteBucket", "s3:GetBucketLocation",
+      "s3:GetBucketPolicy", "s3:GetBucketPublicAccessBlock",
+      "s3:GetBucketVersioning", "s3:GetEncryptionConfiguration",
+      "s3:ListBucket", "s3:PutBucketPolicy", "s3:PutBucketPublicAccessBlock",
+      "s3:PutBucketVersioning",
+    ]
+    resources = ["arn:aws:s3:::${var.project_name}-${var.environment}-store-ui"]
+  }
+
+  statement {
+    sid    = "ServingIam"
+    effect = "Allow"
+    actions = [
+      "iam:AttachRolePolicy", "iam:CreateRole", "iam:DeleteRole",
+      "iam:DeleteRolePolicy", "iam:DetachRolePolicy", "iam:GetRole",
+      "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies",
+      "iam:PutRolePolicy", "iam:TagRole", "iam:UntagRole",
+    ]
+    resources = [
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:role/${var.project_name}-${var.environment}-serving-lambda",
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:role/${var.project_name}-${var.environment}-decision-lambda",
+    ]
+  }
+
+  statement {
+    sid     = "ServingPassRole"
+    effect  = "Allow"
+    actions = ["iam:PassRole"]
+    resources = [
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:role/${var.project_name}-${var.environment}-serving-lambda",
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:role/${var.project_name}-${var.environment}-decision-lambda",
+    ]
+  }
+
+  statement {
+    sid    = "ServingVpcLogs"
+    effect = "Allow"
+    actions = [
+      "ec2:AuthorizeSecurityGroupIngress", "ec2:CreateSecurityGroup",
+      "ec2:CreateVpcEndpoint", "ec2:DeleteSecurityGroup", "ec2:DeleteVpcEndpoints",
+      "ec2:Describe*", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupIngress",
+      "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DescribeLogGroups",
+      "logs:PutRetentionPolicy", "logs:TagResource",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid     = "ServingTerraformState"
+    effect  = "Allow"
+    actions = ["s3:DeleteObject", "s3:GetObject", "s3:PutObject"]
+    resources = [
+      "${data.terraform_remote_state.bootstrap.outputs.state_bucket_arn}/${var.project_name}/${var.environment}/serving/terraform.tfstate",
+      "${data.terraform_remote_state.bootstrap.outputs.state_bucket_arn}/${var.project_name}/${var.environment}/serving/terraform.tfstate.tflock",
+    ]
+  }
+
+  statement {
+    sid    = "ManageServingPolicy"
+    effect = "Allow"
+    actions = [
+      "iam:AttachRolePolicy", "iam:CreatePolicyVersion", "iam:DeletePolicyVersion",
+      "iam:DeletePolicy", "iam:DetachRolePolicy", "iam:GetPolicy",
+      "iam:GetPolicyVersion", "iam:ListPolicyVersions",
+    ]
+    resources = [
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:policy/${var.project_name}-${var.environment}-github-actions-serving-deploy",
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:role/${var.project_name}-${var.environment}-github-actions-runtime-deploy",
+    ]
+  }
+}
+
+resource "aws_iam_policy" "github_actions_serving_deploy" {
+  name   = "${var.project_name}-${var.environment}-github-actions-serving-deploy"
+  policy = data.aws_iam_policy_document.github_actions_serving_deploy.json
+}
+
+resource "aws_iam_role_policy_attachment" "github_actions_serving_deploy" {
+  role       = aws_iam_role.github_actions_runtime_deploy.name
+  policy_arn = aws_iam_policy.github_actions_serving_deploy.arn
+}
+
 resource "aws_iam_role_policy" "github_actions_runtime_refresh_read" {
   name   = "${var.project_name}-${var.environment}-github-actions-runtime-refresh-read"
   role   = aws_iam_role.github_actions_runtime_deploy.id
   policy = data.aws_iam_policy_document.github_actions_runtime_refresh_read.json
+}
+
+locals {
+  frontend_s3_bucket_name   = "tablepulse-dev-store-ui"
+  frontend_github_repo_name = "tablepluse-serving-UI"
+  frontend_github_repo_id   = "1360787295"
+}
+
+# 프론트엔드 Repo GitHub Actions가 Assume할 IAM Role
+resource "aws_iam_role" "frontend_github_actions_deploy" {
+  name        = "tablepulse-frontend-github-actions-deploy"
+  description = "GitHub Actions deployment role for TABLEPULSE UI"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = "sts:AssumeRoleWithWebIdentity"
+
+        Principal = {
+          Federated = data.terraform_remote_state.bootstrap.outputs.github_actions_oidc_provider_arn
+        }
+
+        Condition = {
+          StringEquals = {
+            "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+            "token.actions.githubusercontent.com:sub" = "repo:${data.terraform_remote_state.bootstrap.outputs.github_org}@${data.terraform_remote_state.bootstrap.outputs.github_org_id}/${local.frontend_github_repo_name}@${local.frontend_github_repo_id}:ref:refs/heads/main"
+          }
+        }
+      }
+    ]
+  })
+}
+
+# S3 업로드/삭제 + CloudFront 캐시 무효화 권한
+resource "aws_iam_role_policy" "frontend_github_actions_deploy" {
+  name = "tablepulse-frontend-github-actions-deploy-policy"
+  role = aws_iam_role.frontend_github_actions_deploy.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+
+    Statement = [
+      {
+        Sid    = "ListBucket"
+        Effect = "Allow"
+        Action = [
+          "s3:ListBucket",
+          "s3:GetBucketLocation"
+        ]
+        Resource = "arn:aws:s3:::${local.frontend_s3_bucket_name}"
+      },
+      {
+        Sid    = "ManageObjects"
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:DeleteObject"
+        ]
+        Resource = "arn:aws:s3:::${local.frontend_s3_bucket_name}/*"
+      },
+      {
+        Sid    = "InvalidateCloudFront"
+        Effect = "Allow"
+        Action = [
+          "cloudfront:CreateInvalidation"
+        ]
+        Resource = "*"
+      }
+    ]
+  })
 }

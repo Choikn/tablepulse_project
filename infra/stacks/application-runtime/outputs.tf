@@ -43,3 +43,7 @@ output "github_actions_cd_role_arn" {
 output "github_actions_runtime_deploy_role_arn" {
   value = aws_iam_role.github_actions_runtime_deploy.arn
 }
+
+output "frontend_github_actions_role_arn" {
+  value = aws_iam_role.frontend_github_actions_deploy.arn
+}
