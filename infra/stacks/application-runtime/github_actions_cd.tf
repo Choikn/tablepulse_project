@@ -536,9 +536,14 @@ data "aws_iam_policy_document" "github_actions_realtime_refresh_read" {
     effect = "Allow"
 
     actions = [
-      "kinesis:DescribeStream",
       "kinesis:DescribeStreamSummary",
-      "kinesis:ListTagsForStream",
+      "kinesis:DescribeStreamConsumer",
+      "kinesis:RegisterStreamConsumer",
+      "kinesis:DeregisterStreamConsumer",
+      "kinesis:ListStreamConsumers",
+      "kinesis:ListTagsForResource",
+      "kinesis:TagResource",
+      "kinesis:UntagResource",
     ]
 
     resources = [
