@@ -26,6 +26,36 @@ def test_ops_keys_are_date_partitioned_jsonl() -> None:
     )
 
 
+def test_ops_keys_scope_concurrent_records_by_business_key() -> None:
+    assert ops_writer.anomaly_key(
+        "recon-x", DT, store_id="STORE-001", ingredient_id="ING-006"
+    ) == (
+        "ops/data_quality_anomaly/date=2026-09-04/"
+        "recon-x-STORE-001-ING-006.jsonl"
+    )
+    assert ops_writer.settlement_history_key(
+        "recon-x", DT, store_id="STORE-001", ingredient_id="ING-006"
+    ) == (
+        "ops/settlement_history/date=2026-09-04/"
+        "recon-x-STORE-001-ING-006.jsonl"
+    )
+    assert ops_writer.recon_result_key(
+        "recon-x-verify", DT, store_id="STORE-001", ingredient_id="ING-006"
+    ) == (
+        "ops/reconciliation_result/date=2026-09-04/"
+        "recon-x-verify-STORE-001-ING-006.jsonl"
+    )
+
+
+def test_ops_keys_require_complete_business_key() -> None:
+    try:
+        ops_writer.anomaly_key("recon-x", DT, store_id="STORE-001")
+    except ValueError as exc:
+        assert str(exc) == "store_id and ingredient_id must be provided together"
+    else:
+        raise AssertionError("partial business key must be rejected")
+
+
 def test_reconciliation_result_doc_flattens_keys() -> None:
     kr = compare.KeyResult(
         "STORE-001",

@@ -21,16 +21,56 @@ def _date(dt: datetime) -> str:
     )
 
 
-def recon_result_key(run_id: str, dt: datetime) -> str:
-    return f"ops/reconciliation_result/date={_date(dt)}/{run_id}.jsonl"
+def _scoped_name(
+    run_id: str,
+    *,
+    store_id: str | None = None,
+    ingredient_id: str | None = None,
+) -> str:
+    if store_id is None and ingredient_id is None:
+        return run_id
+    if not store_id or not ingredient_id:
+        raise ValueError("store_id and ingredient_id must be provided together")
+    return f"{run_id}-{store_id}-{ingredient_id}"
 
 
-def anomaly_key(run_id: str, dt: datetime) -> str:
-    return f"ops/data_quality_anomaly/date={_date(dt)}/{run_id}.jsonl"
+def recon_result_key(
+    run_id: str,
+    dt: datetime,
+    *,
+    store_id: str | None = None,
+    ingredient_id: str | None = None,
+) -> str:
+    name = _scoped_name(
+        run_id, store_id=store_id, ingredient_id=ingredient_id
+    )
+    return f"ops/reconciliation_result/date={_date(dt)}/{name}.jsonl"
 
 
-def settlement_history_key(run_id: str, dt: datetime) -> str:
-    return f"ops/settlement_history/date={_date(dt)}/{run_id}.jsonl"
+def anomaly_key(
+    run_id: str,
+    dt: datetime,
+    *,
+    store_id: str | None = None,
+    ingredient_id: str | None = None,
+) -> str:
+    name = _scoped_name(
+        run_id, store_id=store_id, ingredient_id=ingredient_id
+    )
+    return f"ops/data_quality_anomaly/date={_date(dt)}/{name}.jsonl"
+
+
+def settlement_history_key(
+    run_id: str,
+    dt: datetime,
+    *,
+    store_id: str | None = None,
+    ingredient_id: str | None = None,
+) -> str:
+    name = _scoped_name(
+        run_id, store_id=store_id, ingredient_id=ingredient_id
+    )
+    return f"ops/settlement_history/date={_date(dt)}/{name}.jsonl"
 
 
 def _key_doc(kr: KeyResult) -> dict:

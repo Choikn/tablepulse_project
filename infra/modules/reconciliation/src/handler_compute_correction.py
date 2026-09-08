@@ -57,7 +57,12 @@ def handler(event, context):  # noqa: ANN001, ARG001
         ops_writer.write_jsonl(
             s3,
             cfg.lake_bucket,
-            ops_writer.anomaly_key(run_id, w_start),
+            ops_writer.anomaly_key(
+                run_id,
+                w_start,
+                store_id=store_id,
+                ingredient_id=ingredient_id,
+            ),
             [
                 ops_writer.anomaly_doc(
                     run_id=run_id,
@@ -95,7 +100,12 @@ def handler(event, context):  # noqa: ANN001, ARG001
     ops_writer.write_jsonl(
         s3,
         cfg.lake_bucket,
-        ops_writer.settlement_history_key(run_id, w_start),
+        ops_writer.settlement_history_key(
+            run_id,
+            w_start,
+            store_id=store_id,
+            ingredient_id=ingredient_id,
+        ),
         [
             ops_writer.settlement_history_doc(
                 run_id=run_id,

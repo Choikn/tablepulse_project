@@ -49,7 +49,12 @@ def handler(event, context):  # noqa: ANN001, ARG001
     ops_writer.write_jsonl(
         s3,
         cfg.lake_bucket,
-        ops_writer.recon_result_key(f"{run_id}-verify", now),
+        ops_writer.recon_result_key(
+            f"{run_id}-verify",
+            now,
+            store_id=store_id,
+            ingredient_id=ingredient_id,
+        ),
         [
             ops_writer.verify_result_doc(
                 run_id=run_id,
@@ -72,7 +77,12 @@ def handler(event, context):  # noqa: ANN001, ARG001
         ops_writer.write_jsonl(
             s3,
             cfg.lake_bucket,
-            ops_writer.anomaly_key(f"{run_id}-verify", now),
+            ops_writer.anomaly_key(
+                f"{run_id}-verify",
+                now,
+                store_id=store_id,
+                ingredient_id=ingredient_id,
+            ),
             [
                 ops_writer.anomaly_doc(
                     run_id=run_id,
