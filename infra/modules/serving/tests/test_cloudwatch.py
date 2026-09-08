@@ -12,6 +12,9 @@ class FakeCloudWatch:
             "kds_putfail": [0],
             "kds_records": [2],
             "kds_bytes": [120],
+            "settlement_putfail": [0],
+            "settlement_records": [1],
+            "settlement_bytes": [80],
             "fh_in_records": [2],
             "fh_in_bytes": [120],
             "fh_s3_records": [2],
@@ -37,6 +40,7 @@ def test_component_health_includes_recent_activity() -> None:
         FakeCloudWatch(),
         api_id="api",
         kinesis_stream="events",
+        settlement_stream="settlement",
         firehose_stream="bronze",
         flink_app="flink",
         ddb_table="table",
@@ -50,4 +54,7 @@ def test_component_health_includes_recent_activity() -> None:
     assert result["firehose"]["delivered_records_15m"] == 2
     assert result["firehose"]["delivery_success"] == 1
     assert result["firehose"]["data_freshness_seconds"] == 42
+    assert result["settlement_kinesis"]["incoming_records_15m"] == 1
+    assert result["settlement_kinesis"]["incoming_bytes_15m"] == 80
+    assert result["settlement_kinesis"]["put_failed_15m"] == 0
     assert result["dynamodb"]["writes_15m"] == 4

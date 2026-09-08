@@ -106,6 +106,39 @@ def test_anomaly_recovery_three_steps() -> None:
     assert rec["escalate"] is False
 
 
+def test_batch_summary_groups_silver_and_gold_by_execution() -> None:
+    rows = [
+        {
+            "processing_run_id": "silver-1",
+            "execution_id": "exec-1",
+            "phase": "silver",
+            "status": "SUCCEEDED",
+            "target_date": "2026-09-08",
+            "started_at": "2026-09-08T06:00:00Z",
+            "finished_at": "2026-09-08T06:02:00Z",
+            "counts": '{"written": 10}',
+        },
+        {
+            "processing_run_id": "gold-1",
+            "execution_id": "exec-1",
+            "phase": "gold",
+            "status": "SUCCEEDED",
+            "target_date": "2026-09-08",
+            "started_at": "2026-09-08T06:02:00Z",
+            "finished_at": "2026-09-08T06:04:00Z",
+            "counts": '{"datasets": 7}',
+        },
+    ]
+
+    summary = ops.summarize_batch_runs(rows)
+
+    assert summary["status"] == "healthy"
+    assert summary["last_execution"]["execution_id"] == "exec-1"
+    assert summary["last_execution"]["status"] == "SUCCEEDED"
+    assert len(summary["last_execution"]["phases"]) == 2
+    assert summary["last_execution"]["processing_run_ids"] == ["silver-1", "gold-1"]
+
+
 def test_anomaly_recovery_unresolved_gap_stops_at_step1() -> None:
     gap_anom = {**ANOMALY, "anomaly_type": "UNRESOLVED_GAP"}
     recs = ops.build_anomaly_recoveries([gap_anom], [], [])

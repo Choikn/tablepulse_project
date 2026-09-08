@@ -15,7 +15,7 @@ import boto3
 
 from serving import ops
 from serving.cloudwatch import component_health
-from serving.opsstore import load_ops
+from serving.opsstore import latest_bronze_object, load_ops
 
 _S3 = None
 _CW = None
@@ -27,6 +27,7 @@ def _env() -> dict:
         "lake_bucket": e["LAKE_BUCKET"],
         "api_id": e.get("API_ID", ""),
         "kinesis_stream": e.get("EVENTS_STREAM_NAME", ""),
+        "settlement_stream": e.get("SETTLEMENT_STREAM_NAME", ""),
         "firehose_stream": e.get("FIREHOSE_STREAM_NAME", ""),
         "flink_app": e.get("FLINK_APPLICATION_NAME", ""),
         "ddb_table": e["REALTIME_TABLE_NAME"],
@@ -70,6 +71,7 @@ def handler(event, context):  # noqa: ANN001, ARG001
             _CW,
             api_id=cfg["api_id"],
             kinesis_stream=cfg["kinesis_stream"],
+            settlement_stream=cfg["settlement_stream"],
             firehose_stream=cfg["firehose_stream"],
             flink_app=cfg["flink_app"],
             ddb_table=cfg["ddb_table"],
@@ -78,12 +80,19 @@ def handler(event, context):  # noqa: ANN001, ARG001
         components = {"error": str(exc)[:200]}
 
     docs = load_ops(_S3, cfg["lake_bucket"], lookback_days=cfg["lookback_days"])
+    try:
+        bronze_s3 = latest_bronze_object(_S3, cfg["lake_bucket"])
+    except Exception as exc:  # noqa: BLE001
+        bronze_s3 = {"status": "unknown", "error": str(exc)[:200]}
     recon = docs["reconciliation_result"]
     anomalies = docs["data_quality_anomaly"]
     settlements = docs["settlement_history"]
+    processing_runs = docs["processing_run"]
 
     body = {
         "components": components,
+        "bronze_s3": bronze_s3,
+        "batch": ops.summarize_batch_runs(processing_runs),
         "reconciliation": ops.summarize_reconciliation(recon),
         "settlement_timeline": ops.build_settlement_timeline(
             settlements, recon, anomalies
@@ -94,6 +103,7 @@ def handler(event, context):  # noqa: ANN001, ARG001
         "_meta": {
             "lookback_days": cfg["lookback_days"],
             "ops_docs": {
+                "processing_run": len(processing_runs),
                 "reconciliation_result": len(recon),
                 "data_quality_anomaly": len(anomalies),
                 "settlement_history": len(settlements),

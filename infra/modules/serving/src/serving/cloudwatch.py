@@ -31,6 +31,7 @@ def component_health(
     *,
     api_id: str,
     kinesis_stream: str,
+    settlement_stream: str,
     firehose_stream: str,
     flink_app: str,
     ddb_table: str,
@@ -61,6 +62,27 @@ def component_health(
             "AWS/Kinesis",
             "IncomingBytes",
             {"StreamName": kinesis_stream},
+            "Sum",
+        ),
+        _q(
+            "settlement_putfail",
+            "AWS/Kinesis",
+            "PutRecords.FailedRecords",
+            {"StreamName": settlement_stream},
+            "Sum",
+        ),
+        _q(
+            "settlement_records",
+            "AWS/Kinesis",
+            "IncomingRecords",
+            {"StreamName": settlement_stream},
+            "Sum",
+        ),
+        _q(
+            "settlement_bytes",
+            "AWS/Kinesis",
+            "IncomingBytes",
+            {"StreamName": settlement_stream},
             "Sum",
         ),
         _q(
@@ -183,6 +205,22 @@ def component_health(
         "put_failed_15m": int(putfail),
     }
 
+    # --- Settlement Kinesis → Flink ---
+    settlement_putfail = total("settlement_putfail")
+    settlement_records = total("settlement_records")
+    settlement_status = (
+        "critical"
+        if settlement_putfail > 0
+        else ("healthy" if settlement_records > 0 else "unknown")
+    )
+    settlement_kinesis = {
+        "status": settlement_status,
+        "incoming_records_15m": int(settlement_records),
+        "incoming_bytes_15m": int(total("settlement_bytes")),
+        "last_activity_at": latest_at("settlement_records"),
+        "put_failed_15m": int(settlement_putfail),
+    }
+
     # --- Firehose → Bronze S3 ---
     fh_success = latest("fh_s3_success")
     fh_freshness = latest("fh_freshness")
@@ -243,6 +281,7 @@ def component_health(
         "window_minutes": lookback_minutes,
         "api_gateway": api,
         "kinesis": kds,
+        "settlement_kinesis": settlement_kinesis,
         "firehose": firehose,
         "flink": flink,
         "dynamodb": ddb,

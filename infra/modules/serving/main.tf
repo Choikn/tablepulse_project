@@ -26,6 +26,7 @@ locals {
     REALTIME_TABLE_NAME    = var.realtime_table_name
     API_ID                 = aws_apigatewayv2_api.api.id
     EVENTS_STREAM_NAME     = var.events_stream_name
+    SETTLEMENT_STREAM_NAME = var.settlement_stream_name
     FIREHOSE_STREAM_NAME   = var.firehose_stream_name
     FLINK_APPLICATION_NAME = var.flink_application_name
     OPS_LOOKBACK_DAYS      = tostring(var.ops_lookback_days)
@@ -163,6 +164,18 @@ data "aws_iam_policy_document" "lambda" {
       test     = "StringLike"
       variable = "s3:prefix"
       values   = ["ops/*"]
+    }
+  }
+
+  statement {
+    sid       = "ListBronzePrefix"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [var.lake_bucket_arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["bronze/*"]
     }
   }
 

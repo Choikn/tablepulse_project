@@ -129,6 +129,12 @@ variable "firehose_stream_name" {
   default     = ""
 }
 
+variable "settlement_stream_name" {
+  description = "Inventory settlement Kinesis stream name (component metrics)"
+  type        = string
+  default     = ""
+}
+
 variable "flink_application_name" {
   description = "Managed Flink 애플리케이션 이름 (millisBehindLatest 등 메트릭용)"
   type        = string

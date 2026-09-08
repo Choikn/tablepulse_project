@@ -32,6 +32,17 @@ _LOG = logging.getLogger(__name__)
 def _business_day_from_timestamp(value: str | None) -> str | None:
     if not value:
         return None
+
+
+def _is_fresh(value: str | None, now: datetime, max_age_seconds: int) -> bool:
+    if not value:
+        return False
+    try:
+        updated = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return False
+    age = (now - updated).total_seconds()
+    return 0 <= age <= max_age_seconds
     try:
         return (
             datetime.fromisoformat(value)
@@ -163,6 +174,11 @@ def _dashboard_shell(
             "recent_order_count_5m": 0,
             "provisional_updated_at": None,
         }
+    elif not _is_fresh(sales.get("provisional_updated_at"), now, 300):
+        # recent_order_count_5m is event-driven in Flink. Without a new order,
+        # no projection write occurs, so an old non-zero value must not be shown
+        # as a current five-minute count.
+        sales = {**sales, "recent_order_count_5m": 0}
     menus = [
         {
             "menu_id": m["menu_id"],

@@ -9,17 +9,32 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from serving.ops import parse_jsonl
 
 _PREFIXES = {
+    "processing_run": "ops/processing_run",
     "reconciliation_result": "ops/reconciliation_result",
     "data_quality_anomaly": "ops/data_quality_anomaly",
     "settlement_history": "ops/settlement_history",
 }
 
+_PARTITION_KEYS = {
+    "processing_run": "run_date",
+    "reconciliation_result": "date",
+    "data_quality_anomaly": "date",
+    "settlement_history": "date",
+}
+
 # get_object 병렬도. Lambda vCPU(메모리에 비례) 대비 넉넉하게.
 _MAX_WORKERS = 32
+_BRONZE_EVENT_TYPES = (
+    "order_created",
+    "inventory_consumed",
+    "inventory_received",
+    "purchase_order_created",
+)
 
 
 def _dates(days: int) -> list[str]:
@@ -27,13 +42,15 @@ def _dates(days: int) -> list[str]:
     return [(today - timedelta(days=d)).isoformat() for d in range(days)]
 
 
-def _list_keys(s3, bucket: str, prefix: str, dates: list[str]) -> list[str]:
+def _list_keys(
+    s3, bucket: str, prefix: str, dates: list[str], *, partition_key: str = "date"
+) -> list[str]:
     """(series, date) prefix 아래 모든 object key 를 순차로 수집."""
     keys: list[str] = []
     paginator = s3.get_paginator("list_objects_v2")
     for date in dates:
         for page in paginator.paginate(
-            Bucket=bucket, Prefix=f"{prefix}/date={date}/"
+            Bucket=bucket, Prefix=f"{prefix}/{partition_key}={date}/"
         ):
             keys.extend(obj["Key"] for obj in page.get("Contents", []))
     return keys
@@ -46,7 +63,13 @@ def load_ops(s3, bucket: str, *, lookback_days: int = 2) -> dict[str, list[dict]
 
     # 1) key 수집 (series 별로 어떤 key 가 어디 속하는지 유지)
     series_keys: dict[str, list[str]] = {
-        series: _list_keys(s3, bucket, prefix, dates)
+        series: _list_keys(
+            s3,
+            bucket,
+            prefix,
+            dates,
+            partition_key=_PARTITION_KEYS[series],
+        )
         for series, prefix in _PREFIXES.items()
     }
     key_to_series = {
@@ -72,3 +95,45 @@ def load_ops(s3, bucket: str, *, lookback_days: int = 2) -> dict[str, list[dict]
             series = key_to_series[key]
             out[series].extend(parse_jsonl(body.decode("utf-8", "replace")))
     return out
+
+
+def latest_bronze_object(s3, bucket: str, *, lookback_hours: int = 24) -> dict:
+    """Return the latest realtime Bronze object as a read-only delivery proof."""
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(hours=lookback_hours)
+    kst = now.astimezone(ZoneInfo("Asia/Seoul"))
+    dates = {kst.date(), (kst - timedelta(days=1)).date()}
+    latest: dict | None = None
+    paginator = s3.get_paginator("list_objects_v2")
+    for event_type in _BRONZE_EVENT_TYPES:
+        for day in dates:
+            prefix = (
+                f"bronze/event_type={event_type}/source=realtime/"
+                f"year={day:%Y}/month={day:%m}/day={day:%d}/"
+            )
+            for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+                for obj in page.get("Contents", []):
+                    modified = obj.get("LastModified")
+                    if modified is None or modified < cutoff:
+                        continue
+                    if latest is None or modified > latest["last_modified"]:
+                        latest = {
+                            "key": obj["Key"],
+                            "size_bytes": int(obj.get("Size", 0)),
+                            "last_modified": modified,
+                        }
+    if latest is None:
+        return {
+            "status": "unknown",
+            "lookback_hours": lookback_hours,
+            "last_object_at": None,
+            "last_object_key": None,
+            "last_object_size_bytes": None,
+        }
+    return {
+        "status": "healthy",
+        "lookback_hours": lookback_hours,
+        "last_object_at": latest["last_modified"].astimezone(UTC).isoformat(),
+        "last_object_key": latest["key"],
+        "last_object_size_bytes": latest["size_bytes"],
+    }

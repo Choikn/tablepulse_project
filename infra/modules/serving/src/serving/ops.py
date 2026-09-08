@@ -18,6 +18,110 @@ import json
 _TEST_RUN_PREFIXES = ("manual", "boot", "bootstrap", "smoke", "test")
 
 
+def _timestamp(document: dict, field: str) -> str:
+    return str(document.get(field) or "")
+
+
+def _duration_seconds(document: dict) -> float | None:
+    from datetime import datetime
+
+    try:
+        started = datetime.fromisoformat(
+            _timestamp(document, "started_at").replace("Z", "+00:00")
+        )
+        finished = datetime.fromisoformat(
+            _timestamp(document, "finished_at").replace("Z", "+00:00")
+        )
+    except ValueError:
+        return None
+    return max(0.0, (finished - started).total_seconds())
+
+
+def _counts(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return value
+    return parsed
+
+
+def summarize_batch_runs(documents: list[dict], *, limit: int = 10) -> dict:
+    """Summarize existing Silver/Gold processing-run audit rows for Ops UI."""
+    rows = [d for d in documents if d.get("phase") in {"silver", "gold"}]
+    if not rows:
+        return {
+            "status": "unknown",
+            "last_execution": None,
+            "last_successful_execution": None,
+            "last_failed_execution": None,
+            "recent_executions": [],
+        }
+
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        execution_id = str(
+            row.get("execution_id") or row.get("processing_run_id") or ""
+        )
+        groups.setdefault(execution_id, []).append(row)
+
+    executions: list[dict] = []
+    for execution_id, phases in groups.items():
+        phases = sorted(phases, key=lambda item: _timestamp(item, "finished_at"))
+        latest = phases[-1]
+        statuses = {str(item.get("status", "")).upper() for item in phases}
+        status = "FAILED" if "FAILED" in statuses else (
+            "SUCCEEDED" if statuses and statuses <= {"SUCCEEDED"} else "RUNNING"
+        )
+        errors = [str(item.get("error")) for item in phases if item.get("error")]
+        executions.append(
+            {
+                "execution_id": execution_id,
+                "status": status,
+                "target_date": latest.get("target_date"),
+                "started_at": min(_timestamp(item, "started_at") for item in phases),
+                "finished_at": max(_timestamp(item, "finished_at") for item in phases),
+                "processing_run_ids": [
+                    str(item.get("processing_run_id"))
+                    for item in phases
+                    if item.get("processing_run_id")
+                ],
+                "phases": [
+                    {
+                        "phase": item.get("phase"),
+                        "status": item.get("status"),
+                        "processing_run_id": item.get("processing_run_id"),
+                        "started_at": item.get("started_at"),
+                        "finished_at": item.get("finished_at"),
+                        "duration_seconds": _duration_seconds(item),
+                        "target_date": item.get("target_date"),
+                        "counts": _counts(item.get("counts")),
+                        "error": item.get("error"),
+                    }
+                    for item in phases
+                ],
+                "error": errors[-1] if errors else None,
+            }
+        )
+
+    executions.sort(
+        key=lambda item: item["finished_at"] or item["started_at"], reverse=True
+    )
+    latest = executions[0]
+    successful = next(
+        (item for item in executions if item["status"] == "SUCCEEDED"), None
+    )
+    failed = next((item for item in executions if item["status"] == "FAILED"), None)
+    return {
+        "status": "critical" if latest["status"] == "FAILED" else "healthy",
+        "last_execution": latest,
+        "last_successful_execution": successful,
+        "last_failed_execution": failed,
+        "recent_executions": executions[:limit],
+    }
+
+
 def _is_test_run(run_id: object) -> bool:
     s = str(run_id or "")
     return any(s.startswith(p) for p in _TEST_RUN_PREFIXES)
