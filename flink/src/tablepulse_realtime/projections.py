@@ -211,6 +211,7 @@ class StoreSalesRecord:
     today_order_count: int
     today_sales_amount: int
     provisional_updated_at: datetime
+    business_day: str = ""
 
 
 def store_sales_write(record: StoreSalesRecord) -> ProjectionWrite:
@@ -223,6 +224,7 @@ def store_sales_write(record: StoreSalesRecord) -> ProjectionWrite:
             "recent_order_count_5m": record.recent_order_count_5m,
             "today_order_count": record.today_order_count,
             "today_sales_amount": record.today_sales_amount,
+            "business_day": record.business_day,
             "provisional_updated_at": record.provisional_updated_at,
         },
         guard=FreshnessGuard(

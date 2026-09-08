@@ -36,6 +36,7 @@ def test_store_sales_accumulates_today_and_rolls_over() -> None:
     assert r1.today_order_count == 1
     assert r1.today_sales_amount == 30000
     assert r1.recent_order_count_5m == 1
+    assert r1.business_day == "2026-09-03"
 
     r2 = agg.apply_order(
         store_id="STORE-001",

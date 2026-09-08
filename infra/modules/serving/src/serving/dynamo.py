@@ -62,6 +62,7 @@ def parse_store_items(items: list[dict]) -> dict:
                 "today_order_count": _int(it.get("today_order_count")),
                 "today_sales_amount": _int(it.get("today_sales_amount")),
                 "recent_order_count_5m": _int(it.get("recent_order_count_5m")),
+                "business_day": _s(it.get("business_day")),
                 "provisional_updated_at": _s(it.get("provisional_updated_at")),
             }
         elif dataset == "store_menu_realtime_sales":
@@ -71,6 +72,7 @@ def parse_store_items(items: list[dict]) -> dict:
                     "today_quantity_sold": _int(it.get("today_quantity_sold")),
                     "today_order_count": _int(it.get("today_order_count")),
                     "today_sales_amount": _int(it.get("today_sales_amount")),
+                    "business_day": _s(it.get("business_day")),
                 }
             )
         elif dataset == "gold_serving_pointer":

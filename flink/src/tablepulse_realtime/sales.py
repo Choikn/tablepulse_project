@@ -65,6 +65,7 @@ class StoreSalesAggregator:
             today_order_count=self.today_order_count,
             today_sales_amount=self.today_sales_amount,
             provisional_updated_at=as_of,
+            business_day=day,
         )
 
     def recent_order_count_5m(self, now_ms: int) -> int:

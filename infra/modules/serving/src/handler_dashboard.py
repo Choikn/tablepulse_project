@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import boto3
 
@@ -26,6 +27,20 @@ _REFERENCE: dict | None = None
 _REFERENCE_TS = 0.0
 _REFERENCE_TTL = 300.0
 _LOG = logging.getLogger(__name__)
+
+
+def _business_day_from_timestamp(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        return (
+            datetime.fromisoformat(value)
+            .astimezone(ZoneInfo("Asia/Seoul"))
+            .date()
+            .isoformat()
+        )
+    except (TypeError, ValueError):
+        return None
 
 
 def _cfg() -> Config:
@@ -128,21 +143,42 @@ def handler(event, context):  # noqa: ANN001, ARG001
 def _dashboard_shell(
     store_id: str, parsed: dict, reference: dict, now: datetime
 ) -> dict:
+    today = now.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
     sales = parsed["sales"] or {
         "today_order_count": 0,
         "today_sales_amount": 0,
         "recent_order_count_5m": 0,
+        "business_day": None,
         "provisional_updated_at": None,
     }
+    sales_day = sales.get("business_day") or _business_day_from_timestamp(
+        sales.get("provisional_updated_at")
+    )
+    sales["business_day"] = sales_day
+    if sales_day != today:
+        sales = {
+            **sales,
+            "today_order_count": 0,
+            "today_sales_amount": 0,
+            "recent_order_count_5m": 0,
+            "provisional_updated_at": None,
+        }
     menus = [
         {
             "menu_id": m["menu_id"],
             "menu_name": reference.get("menus", {})
             .get(m["menu_id"], {})
             .get("name", m["menu_id"]),
-            "quantity_sold": m["today_quantity_sold"],
-            "order_count": m["today_order_count"],
-            "sales_amount": m["today_sales_amount"],
+            "quantity_sold": m["today_quantity_sold"]
+            if m.get("business_day") == today
+            else 0,
+            "order_count": m["today_order_count"]
+            if m.get("business_day") == today
+            else 0,
+            "sales_amount": m["today_sales_amount"]
+            if m.get("business_day") == today
+            else 0,
+            "business_day": m.get("business_day"),
         }
         for m in parsed["menus"]
         if m["menu_id"]
@@ -155,6 +191,7 @@ def _dashboard_shell(
             "today_order_count": sales["today_order_count"],
             "today_sales_amount": sales["today_sales_amount"],
             "recent_order_count_5m": sales["recent_order_count_5m"],
+            "business_day": sales.get("business_day"),
             "updated_at": sales["provisional_updated_at"],
         },
         "menus": sorted(menus, key=lambda item: item["sales_amount"], reverse=True),

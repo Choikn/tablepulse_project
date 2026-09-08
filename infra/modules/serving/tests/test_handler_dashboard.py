@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 sys.modules.setdefault("boto3", SimpleNamespace())
@@ -87,3 +88,36 @@ def test_dashboard_fails_closed_when_purchase_orders_unavailable(monkeypatch) ->
 
     assert result["statusCode"] == 503
     assert json.loads(result["body"])["code"] == "PO_STATE_UNAVAILABLE"
+
+
+def test_dashboard_zeroes_stale_realtime_sales() -> None:
+    parsed = {
+        "sales": {
+            "today_order_count": 9,
+            "today_sales_amount": 9000,
+            "recent_order_count_5m": 2,
+            "business_day": "2026-09-07",
+            "provisional_updated_at": "2026-09-07T15:00:00+00:00",
+        },
+        "menus": [
+            {
+                "menu_id": "MENU-001",
+                "today_quantity_sold": 3,
+                "today_order_count": 2,
+                "today_sales_amount": 6000,
+                "business_day": "2026-09-07",
+            }
+        ],
+        "inventory": [],
+    }
+    result = handler_dashboard._dashboard_shell(
+        "STORE-001",
+        parsed,
+        {"store": {}, "menus": {}},
+        datetime(2026, 9, 8, 1, 0, tzinfo=UTC),
+    )
+
+    assert result["sales"]["today_order_count"] == 0
+    assert result["sales"]["today_sales_amount"] == 0
+    assert result["menus"][0]["order_count"] == 0
+    assert result["menus"][0]["sales_amount"] == 0

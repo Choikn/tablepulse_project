@@ -118,6 +118,9 @@ def test_sales_keys_share_store_pk_no_date() -> None:
     assert m.sk == "MENU#MENU-007"  # 날짜는 key가 아니라 속성
     assert m.to_item()["business_day"] == "2026-09-03"
 
+    sales_item = s.to_item()
+    assert sales_item["business_day"] == ""
+
 
 def test_to_item_serializes_datetime_and_keeps_decimal() -> None:
     item = inventory_state_write(_inventory()).to_item()
