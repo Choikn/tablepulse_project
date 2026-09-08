@@ -53,6 +53,7 @@ def parse_store_items(items: list[dict]) -> dict:
                     "last_receipt_at": _s(it.get("last_receipt_at")),
                     "settlement_version": _int(it.get("settlement_version")),
                     "settled_quantity": _n(it.get("settled_quantity")),
+                    "last_applied_sequence": _int(it.get("last_applied_sequence")),
                     "provisional_updated_at": _s(it.get("provisional_updated_at")),
                 }
             )

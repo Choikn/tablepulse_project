@@ -137,7 +137,7 @@ variable "decision_api_base_url" {
 
 variable "decision_api_timeout_seconds" {
   type    = number
-  default = 25
+  default = 35
 }
 
 variable "vpc_id" {

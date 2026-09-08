@@ -15,7 +15,7 @@ import boto3
 from serving import dynamo
 from serving.clients import load_reference
 from serving.config import Config
-from serving.decision_client import DecisionClientError, read_inventory_risk
+from serving.decision_serving import build_decision_payload
 
 _CFG: Config | None = None
 _DDB = None
@@ -55,7 +55,6 @@ def _response(status: int, body: dict) -> dict:
         "body": json.dumps(body, ensure_ascii=False),
     }
 
-
 def handler(event, context):  # noqa: ANN001, ARG001
     global _DDB
     cfg = _cfg()
@@ -81,28 +80,21 @@ def handler(event, context):  # noqa: ANN001, ARG001
     reference = _reference(cfg)
     now = datetime.now(UTC)
     body = _dashboard_shell(cfg.store_id, parsed, reference, now)
-    try:
-        decision_result = read_inventory_risk(
-            cfg.decision_api_base_url,
-            cfg.store_id,
-            cfg.decision_api_timeout_seconds,
-        )
-        body["ingredients"] = _map_decisions(decision_result)
-        body["reorder"] = [
-            {
-                "ingredient_name": item["ingredient_id"],
-                "unit": "",
-                "recommended_quantity": item["recommended_order_quantity"],
-                "recommended_order_at": item["recommended_order_at"],
-            }
-            for item in body["ingredients"]
-            if item.get("recommended_order_quantity") is not None
-        ]
-        body["decision_status"] = "OK"
-    except DecisionClientError as error:
-        _LOG.warning("decision API unavailable: %s", error)
-        body["decision_status"] = "UNAVAILABLE"
-    body["_meta"]["decision_source"] = "TRE-39_BACKEND_API"
+    decision = build_decision_payload(cfg.store_id, parsed, reference, now)
+    body["ingredients"] = decision["items"]
+    body["reorder"] = [
+        {
+            "ingredient_id": item["ingredient_id"],
+            "ingredient_name": item.get("ingredient_name", item["ingredient_id"]),
+            "unit": item.get("unit", ""),
+            "recommended_quantity": item.get("recommended_quantity"),
+            "recommended_order_at": item.get("recommended_order_at"),
+        }
+        for item in body["ingredients"]
+        if item.get("recommended_quantity") is not None
+    ]
+    body["decision_status"] = "OK"
+    body["_meta"]["decision_source"] = "TRE-39_DECISION_CORE"
     return _response(200, body)
 
 
@@ -148,7 +140,3 @@ def _dashboard_shell(
             "ingredients_total": len(parsed["inventory"]),
         },
     }
-
-
-def _map_decisions(payload: dict) -> list[dict]:
-    return [item for item in payload["items"]]

@@ -4,20 +4,21 @@ locals {
   analytics_enabled = var.glue_database_name != "" && var.athena_workgroup_arn != ""
 
   lambda_env = {
-    STORE_ID                  = var.store_id
-    REALTIME_TABLE_NAME       = var.realtime_table_name
-    LAKE_BUCKET               = var.lake_bucket_name
-    REFERENCE_KEY             = var.reference_s3_key
-    BEDROCK_REGION            = var.bedrock_region
-    BEDROCK_MODEL             = var.bedrock_model
-    BEDROCK_GUARDRAIL_ID      = var.bedrock_guardrail_id
-    BEDROCK_GUARDRAIL_VERSION = var.bedrock_guardrail_version
-    ANALYTICS_ENABLED         = tostring(local.analytics_enabled)
-    ATHENA_WORKGROUP          = var.athena_workgroup_name
-    ATHENA_OUTPUT_URI         = var.athena_query_results_uri
-    GLUE_DATABASE             = var.glue_database_name
-    DECISION_API_BASE_URL     = var.decision_api_base_url
+    STORE_ID                     = var.store_id
+    REALTIME_TABLE_NAME          = var.realtime_table_name
+    LAKE_BUCKET                  = var.lake_bucket_name
+    REFERENCE_KEY                = var.reference_s3_key
+    BEDROCK_REGION               = var.bedrock_region
+    BEDROCK_MODEL                = var.bedrock_model
+    BEDROCK_GUARDRAIL_ID         = var.bedrock_guardrail_id
+    BEDROCK_GUARDRAIL_VERSION    = var.bedrock_guardrail_version
+    ANALYTICS_ENABLED            = tostring(local.analytics_enabled)
+    ATHENA_WORKGROUP             = var.athena_workgroup_name
+    ATHENA_OUTPUT_URI            = var.athena_query_results_uri
+    GLUE_DATABASE                = var.glue_database_name
+    DECISION_API_BASE_URL        = var.decision_api_base_url
     DECISION_API_TIMEOUT_SECONDS = tostring(var.decision_api_timeout_seconds)
+    BACKEND_API_BASE_URL         = var.decision_api_base_url
   }
 
   ops_env = {
@@ -40,9 +41,9 @@ resource "aws_security_group" "dashboard_vpc" {
   description = "Dashboard Lambda egress to the internal backend ALB"
   vpc_id      = var.vpc_id
   egress {
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
+    from_port       = 80
+    to_port         = 80
+    protocol        = "tcp"
     security_groups = var.backend_alb_security_group_id != "" ? [var.backend_alb_security_group_id] : []
   }
   egress {
@@ -58,9 +59,9 @@ resource "aws_vpc_security_group_ingress_rule" "backend_from_dashboard" {
   count                        = var.vpc_id != "" && var.backend_alb_security_group_id != "" ? 1 : 0
   security_group_id            = var.backend_alb_security_group_id
   referenced_security_group_id = aws_security_group.dashboard_vpc[0].id
-  from_port                   = 80
-  to_port                     = 80
-  ip_protocol                 = "tcp"
+  from_port                    = 80
+  to_port                      = 80
+  ip_protocol                  = "tcp"
 }
 
 ########################################
@@ -259,12 +260,53 @@ resource "aws_iam_role_policy" "lambda" {
   policy = data.aws_iam_policy_document.lambda.json
 }
 
+# Dedicated role for the low-latency decision route.  Deliberately excludes
+# Athena/Glue permissions so a request cannot fall back to analytical queries.
+resource "aws_iam_role" "decision" {
+  name = "${local.name_prefix}-decision-lambda"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action    = "sts:AssumeRole"
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "decision_basic" {
+  role       = aws_iam_role.decision.name
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "decision" {
+  statement {
+    sid       = "ReadRealtimeAndGoldServing"
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem", "dynamodb:Query"]
+    resources = [var.realtime_table_arn, "${var.realtime_table_arn}/index/*"]
+  }
+
+  statement {
+    sid       = "ReadReferenceFile"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${var.lake_bucket_arn}/reference/serving/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "decision" {
+  name   = "${local.name_prefix}-decision-lambda"
+  role   = aws_iam_role.decision.id
+  policy = data.aws_iam_policy_document.decision.json
+}
+
 ########################################
 # Lambda 함수 2개 (같은 zip, 다른 handler)
 ########################################
 
 resource "aws_cloudwatch_log_group" "lambda" {
-  for_each          = toset(["dashboard", "ask", "ops"])
+  for_each          = toset(["dashboard", "ask", "ops", "decision", "purchase-order"])
   name              = "/aws/lambda/${local.name_prefix}-store-${each.key}"
   retention_in_days = var.log_retention_days
 }
@@ -276,8 +318,11 @@ resource "aws_lambda_function" "dashboard" {
   handler          = "handler_dashboard.handler"
   filename         = data.archive_file.lambda.output_path
   source_code_hash = data.archive_file.lambda.output_base64sha256
-  timeout          = 30
-  memory_size      = 256
+  # The Decision API performs several realtime/reference reads and can take
+  # ~24s in the dev data set. Leave headroom for the VPC/ALB hop while keeping
+  # the dashboard request bounded.
+  timeout     = 45
+  memory_size = 256
 
   dynamic "vpc_config" {
     for_each = var.vpc_id != "" ? [1] : []
@@ -345,6 +390,58 @@ resource "aws_lambda_function" "ops" {
   depends_on = [aws_iam_role_policy.lambda]
 }
 
+resource "aws_lambda_function" "decision" {
+  function_name    = "${local.name_prefix}-store-decision"
+  role             = aws_iam_role.decision.arn
+  runtime          = var.lambda_runtime
+  handler          = "handler_decision.handler"
+  filename         = data.archive_file.lambda.output_path
+  source_code_hash = data.archive_file.lambda.output_base64sha256
+  timeout          = 10
+  memory_size      = 256
+
+  environment {
+    variables = local.lambda_env
+  }
+
+  logging_config {
+    log_format = "Text"
+    log_group  = aws_cloudwatch_log_group.lambda["decision"].name
+  }
+
+  depends_on = [aws_iam_role_policy.decision]
+}
+
+resource "aws_lambda_function" "purchase_order" {
+  function_name    = "${local.name_prefix}-store-purchase-order"
+  role             = aws_iam_role.lambda.arn
+  runtime          = var.lambda_runtime
+  handler          = "handler_purchase_order.handler"
+  filename         = data.archive_file.lambda.output_path
+  source_code_hash = data.archive_file.lambda.output_base64sha256
+  timeout          = 15
+  memory_size      = 256
+
+  dynamic "vpc_config" {
+    for_each = var.vpc_id != "" ? [1] : []
+    content {
+      subnet_ids         = var.private_subnet_ids
+      security_group_ids = [aws_security_group.dashboard_vpc[0].id]
+    }
+  }
+
+  environment {
+    variables = local.lambda_env
+  }
+
+  logging_config {
+    log_format = "Text"
+    log_group  = aws_cloudwatch_log_group.lambda["purchase-order"].name
+  }
+
+  depends_on = [aws_iam_role_policy.lambda]
+}
+
 ########################################
 # API Gateway (HTTP API) — /api/dashboard, /api/ask, /api/ops/traceability
 # CloudFront가 /api/* 를 prefix 그대로 전달하므로 route도 /api/ 접두어 사용
@@ -357,7 +454,7 @@ resource "aws_apigatewayv2_api" "api" {
   cors_configuration {
     allow_origins = ["*"]
     allow_methods = ["GET", "POST", "OPTIONS"]
-    allow_headers = ["content-type"]
+    allow_headers = ["content-type", "idempotency-key"]
     max_age       = 300
   }
 }
@@ -389,6 +486,20 @@ resource "aws_apigatewayv2_integration" "ops" {
   payload_format_version = "2.0"
 }
 
+resource "aws_apigatewayv2_integration" "decision" {
+  api_id                 = aws_apigatewayv2_api.api.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.decision.invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_integration" "purchase_order" {
+  api_id                 = aws_apigatewayv2_api.api.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.purchase_order.invoke_arn
+  payload_format_version = "2.0"
+}
+
 resource "aws_apigatewayv2_route" "dashboard" {
   api_id    = aws_apigatewayv2_api.api.id
   route_key = "GET /api/dashboard"
@@ -405,6 +516,18 @@ resource "aws_apigatewayv2_route" "ops" {
   api_id    = aws_apigatewayv2_api.api.id
   route_key = "GET /api/ops/traceability"
   target    = "integrations/${aws_apigatewayv2_integration.ops.id}"
+}
+
+resource "aws_apigatewayv2_route" "decision" {
+  api_id    = aws_apigatewayv2_api.api.id
+  route_key = "GET /api/decision"
+  target    = "integrations/${aws_apigatewayv2_integration.decision.id}"
+}
+
+resource "aws_apigatewayv2_route" "purchase_order" {
+  api_id    = aws_apigatewayv2_api.api.id
+  route_key = "POST /api/stores/{store_id}/purchase-orders"
+  target    = "integrations/${aws_apigatewayv2_integration.purchase_order.id}"
 }
 
 resource "aws_lambda_permission" "dashboard" {
@@ -427,6 +550,22 @@ resource "aws_lambda_permission" "ask" {
   statement_id  = "AllowAPIGatewayInvoke"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.ask.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/*/*"
+}
+
+resource "aws_lambda_permission" "decision" {
+  statement_id  = "AllowAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.decision.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/*/*"
+}
+
+resource "aws_lambda_permission" "purchase_order" {
+  statement_id  = "AllowAPIGatewayInvokePurchaseOrder"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.purchase_order.function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/*/*"
 }
