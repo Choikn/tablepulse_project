@@ -492,6 +492,42 @@ data "aws_iam_policy_document" "github_actions_runtime_refresh_read" {
       "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
     ]
   }
+  statement {
+    sid    = "ReadGithubActionsManagedPolicies"
+    effect = "Allow"
+
+    actions = [
+      "iam:GetPolicy",
+      "iam:GetPolicyVersion",
+      "iam:ListPolicyVersions",
+    ]
+
+    resources = [
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:policy/${var.project_name}-${var.environment}-github-actions-runtime-deploy",
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:policy/${var.project_name}-${var.environment}-github-actions-serving-deploy",
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:policy/${var.project_name}-${var.environment}-github-actions-runtime-refresh-read",
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:policy/${var.project_name}-${var.environment}-github-actions-realtime-refresh-read",
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:policy/${var.project_name}-${var.environment}-github-actions-serving-refresh-read",
+    ]
+  }
+
+  statement {
+    sid    = "ReadFrontendGithubActionsRole"
+    effect = "Allow"
+
+    actions = [
+      "iam:GetRole",
+      "iam:GetRolePolicy",
+      "iam:ListAttachedRolePolicies",
+      "iam:ListInstanceProfilesForRole",
+      "iam:ListRolePolicies",
+    ]
+
+    resources = [
+      "arn:aws:iam::${data.terraform_remote_state.bootstrap.outputs.aws_account_id}:role/tablepulse-frontend-github-actions-deploy",
+    ]
+  }
+
 }
 
 data "aws_iam_policy_document" "github_actions_realtime_refresh_read" {
