@@ -26,6 +26,7 @@ locals {
     REALTIME_TABLE_NAME    = var.realtime_table_name
     API_ID                 = aws_apigatewayv2_api.api.id
     EVENTS_STREAM_NAME     = var.events_stream_name
+    FIREHOSE_STREAM_NAME   = var.firehose_stream_name
     FLINK_APPLICATION_NAME = var.flink_application_name
     OPS_LOOKBACK_DAYS      = tostring(var.ops_lookback_days)
     OPS_API_KEY            = var.ops_api_key

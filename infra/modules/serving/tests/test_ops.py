@@ -103,6 +103,7 @@ def test_anomaly_recovery_three_steps() -> None:
     assert rec["step2_compute_correction"]["source"] == "athena:bronze_events"
     assert rec["step3_apply"]["resolved"] is True
     assert rec["outcome"] == "resolved"
+    assert rec["escalate"] is False
 
 
 def test_anomaly_recovery_unresolved_gap_stops_at_step1() -> None:
@@ -152,6 +153,11 @@ def test_stale_gap_is_resolved_by_existing_settlement() -> None:
         [gap_anom], [later_settlement], [detect]
     )
     assert recoveries[0]["step1_detect"]["observed"]["bronze_raw_record_count"] == 100
+    assert recoveries[0]["step2_compute_correction"]["source"] == "later_settlement"
+    assert recoveries[0]["step2_compute_correction"]["safe_contiguous_cutoff"] == 2130
+    assert recoveries[0]["step3_apply"]["resolved"] is True
+    assert recoveries[0]["step3_apply"]["resolution"] == "later_settlement"
+    assert recoveries[0]["escalate"] is False
     assert recoveries[0]["outcome"] == "resolved_by_later_settlement"
     assert recoveries[0]["superseding_settlement"]["run_id"] == "recon-later"
 

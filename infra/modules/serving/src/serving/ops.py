@@ -283,6 +283,12 @@ def build_anomaly_recoveries(
         superseding = _superseding_settlement(
             a, detect_key, settlements_by_identity
         )
+        # An UNRESOLVED_GAP can be closed by a later reconciliation run. In
+        # that case there is no verify document under the original run_id, but
+        # the later settlement is still the authoritative step-2/step-3
+        # evidence. Surface it instead of showing a misleading pair of null
+        # steps beside a resolved outcome.
+        effective_settlement = settlement or superseding
         observed = a.get("observed")
         expected = a.get("expected")
         if detect_key is not None:
@@ -300,6 +306,9 @@ def build_anomaly_recoveries(
                 "transport": "bronze_raw == flink_raw",
                 "gaps": 0,
             }
+        resolved = superseding is not None or bool(
+            verify is not None and verify.get("resolved")
+        )
 
         out.append(
             {
@@ -309,7 +318,11 @@ def build_anomaly_recoveries(
                 "ingredient_id": ingredient_id,
                 "window_start": a.get("window_start"),
                 "anomaly_type": a.get("anomaly_type"),
-                "escalate": a.get("escalate", False),
+                # Escalation is actionable state, not immutable history. Once
+                # a verify or later settlement closes the anomaly, do not
+                # leave the UI suggesting that operator escalation is still
+                # required.
+                "escalate": bool(a.get("escalate", False)) and not resolved,
                 # Step 1 — detect: Bronze vs Flink 카운트 불일치
                 "step1_detect": {
                     "reasons": a.get("reasons", []),
@@ -319,36 +332,69 @@ def build_anomaly_recoveries(
                 },
                 # Step 2 — ComputeCorrection: Athena over S3 Bronze → cutoff
                 "step2_compute_correction": None
-                if settlement is None
+                if effective_settlement is None
                 else {
-                    "source": "athena:bronze_events",
-                    "prev_settled_sequence": settlement.get(
+                    "source": (
+                        "later_settlement"
+                        if superseding is not None and settlement is None
+                        else "athena:bronze_events"
+                    ),
+                    "prev_settled_sequence": effective_settlement.get(
                         "prev_settled_sequence"
                     ),
-                    "safe_contiguous_cutoff": settlement.get("settled_sequence"),
-                    "settled_quantity": settlement.get("settled_quantity"),
-                    "settlement_version": settlement.get("settlement_version"),
-                    "source_event_ids": settlement.get("source_event_ids", []),
-                    "conflict": settlement.get("conflict", False),
+                    "safe_contiguous_cutoff": effective_settlement.get(
+                        "settled_sequence"
+                    ),
+                    "settled_quantity": effective_settlement.get(
+                        "settled_quantity"
+                    ),
+                    "settlement_version": effective_settlement.get(
+                        "settlement_version"
+                    ),
+                    "source_event_ids": effective_settlement.get(
+                        "source_event_ids", []
+                    ),
+                    "conflict": effective_settlement.get("conflict", False),
+                    "resolved_by_run_id": (
+                        superseding.get("run_id") if superseding else None
+                    ),
                 },
                 # Step 3 — Settlement Kinesis → Flink apply_settlement → DynamoDB
                 "step3_apply": None
-                if verify is None
+                if verify is None and superseding is None
                 else {
                     "target": "dynamodb:inventory_realtime_state",
-                    "expected_settled_sequence": verify.get(
-                        "expected_settled_sequence"
+                    "expected_settled_sequence": (
+                        verify.get("expected_settled_sequence")
+                        if verify is not None
+                        else superseding.get("settled_sequence")
                     ),
-                    "expected_settlement_version": verify.get(
-                        "expected_settlement_version"
+                    "expected_settlement_version": (
+                        verify.get("expected_settlement_version")
+                        if verify is not None
+                        else superseding.get("settlement_version")
                     ),
-                    "observed_settled_sequence": verify.get(
-                        "observed_settled_sequence"
+                    "observed_settled_sequence": (
+                        verify.get("observed_settled_sequence")
+                        if verify is not None
+                        else superseding.get("settled_sequence")
                     ),
-                    "observed_settlement_version": verify.get(
-                        "observed_settlement_version"
+                    "observed_settlement_version": (
+                        verify.get("observed_settlement_version")
+                        if verify is not None
+                        else superseding.get("settlement_version")
                     ),
-                    "resolved": verify.get("resolved"),
+                    "resolved": (
+                        verify.get("resolved")
+                        if verify is not None
+                        else True
+                    ),
+                    "resolution": (
+                        "later_settlement" if verify is None else None
+                    ),
+                    "resolved_by_run_id": (
+                        superseding.get("run_id") if superseding else None
+                    ),
                 },
                 "outcome": _recovery_outcome(a, settlement, verify, superseding),
                 "superseding_settlement": (

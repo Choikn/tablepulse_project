@@ -102,6 +102,7 @@ module "serving" {
   lake_bucket_arn  = data.terraform_remote_state.realtime.outputs.lake_bucket_arn
 
   events_stream_name            = data.terraform_remote_state.realtime.outputs.kinesis_stream_name
+  firehose_stream_name          = data.terraform_remote_state.realtime.outputs.firehose_delivery_stream_name
   flink_application_name        = data.terraform_remote_state.realtime.outputs.flink_application_name
   ops_api_key                   = var.ops_api_key
   decision_api_base_url         = var.decision_api_base_url != "" ? var.decision_api_base_url : "http://${data.terraform_remote_state.application_runtime.outputs.backend_alb_dns_name}"

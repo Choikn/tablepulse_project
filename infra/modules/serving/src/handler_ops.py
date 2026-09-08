@@ -27,6 +27,7 @@ def _env() -> dict:
         "lake_bucket": e["LAKE_BUCKET"],
         "api_id": e.get("API_ID", ""),
         "kinesis_stream": e.get("EVENTS_STREAM_NAME", ""),
+        "firehose_stream": e.get("FIREHOSE_STREAM_NAME", ""),
         "flink_app": e.get("FLINK_APPLICATION_NAME", ""),
         "ddb_table": e["REALTIME_TABLE_NAME"],
         "lookback_days": int(e.get("OPS_LOOKBACK_DAYS", "2")),
@@ -69,6 +70,7 @@ def handler(event, context):  # noqa: ANN001, ARG001
             _CW,
             api_id=cfg["api_id"],
             kinesis_stream=cfg["kinesis_stream"],
+            firehose_stream=cfg["firehose_stream"],
             flink_app=cfg["flink_app"],
             ddb_table=cfg["ddb_table"],
         )

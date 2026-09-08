@@ -31,6 +31,7 @@ def component_health(
     *,
     api_id: str,
     kinesis_stream: str,
+    firehose_stream: str,
     flink_app: str,
     ddb_table: str,
     lookback_minutes: int = 15,
@@ -42,18 +43,60 @@ def component_health(
         _q("api_5xx", "AWS/ApiGateway", "5xx", {"ApiId": api_id}, "Sum"),
         _q("api_count", "AWS/ApiGateway", "Count", {"ApiId": api_id}, "Sum"),
         _q(
-            "kds_age",
-            "AWS/Kinesis",
-            "GetRecords.IteratorAgeMilliseconds",
-            {"StreamName": kinesis_stream},
-            "Maximum",
-        ),
-        _q(
             "kds_putfail",
             "AWS/Kinesis",
             "PutRecords.FailedRecords",
             {"StreamName": kinesis_stream},
             "Sum",
+        ),
+        _q(
+            "kds_records",
+            "AWS/Kinesis",
+            "IncomingRecords",
+            {"StreamName": kinesis_stream},
+            "Sum",
+        ),
+        _q(
+            "kds_bytes",
+            "AWS/Kinesis",
+            "IncomingBytes",
+            {"StreamName": kinesis_stream},
+            "Sum",
+        ),
+        _q(
+            "fh_in_records",
+            "AWS/Firehose",
+            "IncomingRecords",
+            {"DeliveryStreamName": firehose_stream},
+            "Sum",
+        ),
+        _q(
+            "fh_in_bytes",
+            "AWS/Firehose",
+            "IncomingBytes",
+            {"DeliveryStreamName": firehose_stream},
+            "Sum",
+        ),
+        _q(
+            "fh_s3_records",
+            "AWS/Firehose",
+            "DeliveryToS3.Records",
+            {"DeliveryStreamName": firehose_stream},
+            "Sum",
+        ),
+        _q(
+            "fh_s3_success",
+            "AWS/Firehose",
+            "DeliveryToS3.Success",
+            {"DeliveryStreamName": firehose_stream},
+            "Average",
+        ),
+        _q(
+            "fh_freshness",
+            "AWS/Firehose",
+            "DeliveryToS3.DataFreshness",
+            {"DeliveryStreamName": firehose_stream},
+            "Maximum",
         ),
         _q(
             "flink_lag",
@@ -90,21 +133,30 @@ def component_health(
             {"TableName": ddb_table},
             "Sum",
         ),
+        _q(
+            "ddb_writes",
+            "AWS/DynamoDB",
+            "ConsumedWriteCapacityUnits",
+            {"TableName": ddb_table},
+            "Sum",
+        ),
     ]
 
     resp = cw.get_metric_data(
         MetricDataQueries=queries, StartTime=start, EndTime=now
     )
-    vals: dict[str, list[float]] = {
-        r["Id"]: list(r["Values"]) for r in resp["MetricDataResults"]
-    }
+    results = {r["Id"]: r for r in resp["MetricDataResults"]}
 
     def latest(qid: str) -> float | None:
-        v = vals.get(qid) or []
-        return v[0] if v else None  # CloudWatch는 최신순 반환
+        values = results.get(qid, {}).get("Values") or []
+        return values[0] if values else None  # CloudWatch는 최신순 반환
+
+    def latest_at(qid: str) -> str | None:
+        timestamps = results.get(qid, {}).get("Timestamps") or []
+        return timestamps[0].astimezone(UTC).isoformat() if timestamps else None
 
     def total(qid: str) -> float:
-        return sum(vals.get(qid) or [])
+        return sum(results.get(qid, {}).get("Values") or [])
 
     # --- API Gateway ---
     api_5xx = total("api_5xx")
@@ -116,20 +168,43 @@ def component_health(
     }
 
     # --- Kinesis ---
-    age = latest("kds_age")
     putfail = total("kds_putfail")
-    if age is None and putfail == 0:
+    if putfail == 0 and not results.get("kds_records", {}).get("Values"):
         kds_status = "unknown"
-    elif (age or 0) > 600_000 or putfail > 0:
+    elif putfail > 0:
         kds_status = "critical"
-    elif (age or 0) > 60_000:
-        kds_status = "warning"
     else:
         kds_status = "healthy"
     kds = {
         "status": kds_status,
-        "iterator_age_ms": None if age is None else int(age),
+        "incoming_records_15m": int(total("kds_records")),
+        "incoming_bytes_15m": int(total("kds_bytes")),
+        "last_activity_at": latest_at("kds_records"),
         "put_failed_15m": int(putfail),
+    }
+
+    # --- Firehose → Bronze S3 ---
+    fh_success = latest("fh_s3_success")
+    fh_freshness = latest("fh_freshness")
+    fh_in_records = total("fh_in_records")
+    fh_s3_records = total("fh_s3_records")
+    if fh_success is None and fh_s3_records == 0:
+        fh_status = "unknown"
+    elif fh_success is not None and fh_success < 1:
+        fh_status = "critical"
+    elif fh_freshness is not None and fh_freshness > 900:
+        fh_status = "warning"
+    else:
+        fh_status = "healthy"
+    firehose = {
+        "status": fh_status,
+        "incoming_records_15m": int(fh_in_records),
+        "delivered_records_15m": int(fh_s3_records),
+        "delivery_success": fh_success,
+        "data_freshness_seconds": (
+            None if fh_freshness is None else int(fh_freshness)
+        ),
+        "last_delivery_at": latest_at("fh_s3_records"),
     }
 
     # --- Flink (MSF) ---
@@ -160,11 +235,15 @@ def component_health(
         else "healthy",
         "throttled_15m": int(throttle),
         "system_errors_15m": int(errors),
+        "writes_15m": int(total("ddb_writes")),
     }
 
     return {
+        "observed_at": now.isoformat(),
+        "window_minutes": lookback_minutes,
         "api_gateway": api,
         "kinesis": kds,
+        "firehose": firehose,
         "flink": flink,
         "dynamodb": ddb,
     }
