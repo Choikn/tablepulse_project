@@ -83,6 +83,10 @@ def _create_run_id(settings: Settings) -> str:
 
 
 def _create_clock(settings: Settings) -> SimulationClock:
+    # A bounded dev/demo run may provide an explicit simulation start while
+    # keeping the production realtime mode backed by wall-clock time.
+    if settings.start_at is not None:
+        return ScaledRealtimeClock(settings.start_at, settings.time_scale)
     realtime_clock = RealtimeClock(settings.timezone)
     if settings.time_scale == 1:
         return realtime_clock

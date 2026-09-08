@@ -31,4 +31,8 @@ COPY generator/seeds/restaurant ./generator/seeds/restaurant
 
 EXPOSE 8000
 
-ENTRYPOINT ["uvicorn", "backend.app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+# Keep the normal API command as the image default while allowing dev/demo ECS
+# one-off tasks to run packaged maintenance scripts through a command override.
+# The production service still starts the same Uvicorn application.
+ENTRYPOINT []
+CMD ["uvicorn", "backend.app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
