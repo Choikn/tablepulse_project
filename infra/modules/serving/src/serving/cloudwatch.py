@@ -39,6 +39,9 @@ def component_health(
 ) -> dict:
     now = datetime.now(UTC)
     start = now - timedelta(minutes=lookback_minutes)
+    efo_consumer = f"{flink_app}-efo"
+    events_source_id = kinesis_stream.replace("-", "_")
+    settlement_source_id = settlement_stream.replace("-", "_")
 
     queries = [
         _q("api_5xx", "AWS/ApiGateway", "5xx", {"ApiId": api_id}, "Sum"),
@@ -65,6 +68,20 @@ def component_health(
             "Sum",
         ),
         _q(
+            "kds_flink_records",
+            "AWS/Kinesis",
+            "SubscribeToShardEvent.Records",
+            {"StreamName": kinesis_stream, "ConsumerName": efo_consumer},
+            "Sum",
+        ),
+        _q(
+            "kds_flink_bytes",
+            "AWS/Kinesis",
+            "SubscribeToShardEvent.Bytes",
+            {"StreamName": kinesis_stream, "ConsumerName": efo_consumer},
+            "Sum",
+        ),
+        _q(
             "settlement_putfail",
             "AWS/Kinesis",
             "PutRecords.FailedRecords",
@@ -88,14 +105,14 @@ def component_health(
         _q(
             "fh_in_records",
             "AWS/Firehose",
-            "IncomingRecords",
+            "DataReadFromKinesisStream.Records",
             {"DeliveryStreamName": firehose_stream},
             "Sum",
         ),
         _q(
             "fh_in_bytes",
             "AWS/Firehose",
-            "IncomingBytes",
+            "DataReadFromKinesisStream.Bytes",
             {"DeliveryStreamName": firehose_stream},
             "Sum",
         ),
@@ -121,10 +138,25 @@ def component_health(
             "Maximum",
         ),
         _q(
-            "flink_lag",
+            "flink_events_lag",
             "AWS/KinesisAnalytics",
             "millisBehindLatest",
-            {"Application": flink_app},
+            {
+                "Application": flink_app,
+                "Id": events_source_id,
+                "Flow": "Input",
+            },
+            "Maximum",
+        ),
+        _q(
+            "flink_settlement_lag",
+            "AWS/KinesisAnalytics",
+            "millisBehindLatest",
+            {
+                "Application": flink_app,
+                "Id": settlement_source_id,
+                "Flow": "Input",
+            },
             "Maximum",
         ),
         _q(
@@ -173,9 +205,18 @@ def component_health(
         values = results.get(qid, {}).get("Values") or []
         return values[0] if values else None  # CloudWatch는 최신순 반환
 
-    def latest_at(qid: str) -> str | None:
-        timestamps = results.get(qid, {}).get("Timestamps") or []
-        return timestamps[0].astimezone(UTC).isoformat() if timestamps else None
+    def latest_positive_at(qid: str) -> str | None:
+        result = results.get(qid, {})
+        observed = [
+            timestamp
+            for value, timestamp in zip(
+                result.get("Values") or [],
+                result.get("Timestamps") or [],
+                strict=False,
+            )
+            if value > 0
+        ]
+        return max(observed).astimezone(UTC).isoformat() if observed else None
 
     def total(qid: str) -> float:
         return sum(results.get(qid, {}).get("Values") or [])
@@ -201,7 +242,14 @@ def component_health(
         "status": kds_status,
         "incoming_records_15m": int(total("kds_records")),
         "incoming_bytes_15m": int(total("kds_bytes")),
-        "last_activity_at": latest_at("kds_records"),
+        # AWS/Kinesis GetRecords.* is shared by every standard consumer and
+        # can count another poll/retry of the same record. Firehose's own
+        # DataReadFromKinesisStream.* metric is the authoritative edge count.
+        "firehose_read_records_15m": int(total("fh_in_records")),
+        "firehose_read_bytes_15m": int(total("fh_in_bytes")),
+        "flink_read_records_15m": int(total("kds_flink_records")),
+        "flink_read_bytes_15m": int(total("kds_flink_bytes")),
+        "last_activity_at": latest_positive_at("kds_records"),
         "put_failed_15m": int(putfail),
     }
 
@@ -217,7 +265,7 @@ def component_health(
         "status": settlement_status,
         "incoming_records_15m": int(settlement_records),
         "incoming_bytes_15m": int(total("settlement_bytes")),
-        "last_activity_at": latest_at("settlement_records"),
+        "last_activity_at": latest_positive_at("settlement_records"),
         "put_failed_15m": int(settlement_putfail),
     }
 
@@ -242,11 +290,14 @@ def component_health(
         "data_freshness_seconds": (
             None if fh_freshness is None else int(fh_freshness)
         ),
-        "last_delivery_at": latest_at("fh_s3_records"),
+        "last_delivery_at": latest_positive_at("fh_s3_records"),
     }
 
     # --- Flink (MSF) ---
-    lag = latest("flink_lag")
+    events_lag = latest("flink_events_lag")
+    settlement_lag = latest("flink_settlement_lag")
+    observed_lags = [lag for lag in (events_lag, settlement_lag) if lag is not None]
+    lag = max(observed_lags) if observed_lags else None
     restarts = total("flink_restarts")
     downtime = latest("flink_downtime")
     if lag is None and restarts == 0 and downtime is None:
@@ -260,8 +311,17 @@ def component_health(
     flink = {
         "status": fl_status,
         "millis_behind_latest": None if lag is None else int(lag),
+        "events_millis_behind_latest": (
+            None if events_lag is None else int(events_lag)
+        ),
+        "settlement_millis_behind_latest": (
+            None if settlement_lag is None else int(settlement_lag)
+        ),
         "full_restarts_15m": int(restarts),
         "downtime_ms": None if downtime is None else int(downtime),
+        "source_records_15m": int(total("kds_flink_records")),
+        "source_bytes_15m": int(total("kds_flink_bytes")),
+        "last_source_activity_at": latest_positive_at("kds_flink_records"),
     }
 
     # --- DynamoDB ---

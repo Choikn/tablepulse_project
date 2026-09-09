@@ -10,21 +10,29 @@ from __future__ import annotations
 
 import json
 import os
+import time
 
 import boto3
 
-from serving import ops
+from serving import ops, ops_projection
+from serving.clients import load_reference
 from serving.cloudwatch import component_health
 from serving.opsstore import latest_bronze_object, load_ops
 
 _S3 = None
 _CW = None
+_DDB = None
+_REFERENCE = None
+_REFERENCE_TS = 0.0
+_REFERENCE_TTL = 300.0
 
 
 def _env() -> dict:
     e = os.environ
     return {
         "lake_bucket": e["LAKE_BUCKET"],
+        "store_id": e.get("STORE_ID", "STORE-001"),
+        "reference_key": e.get("REFERENCE_KEY", "reference/serving/current.json"),
         "api_id": e.get("API_ID", ""),
         "kinesis_stream": e.get("EVENTS_STREAM_NAME", ""),
         "settlement_stream": e.get("SETTLEMENT_STREAM_NAME", ""),
@@ -54,8 +62,21 @@ def _authorized(event, cfg) -> bool:
     return headers.get("x-api-key") == cfg["api_key"]
 
 
+def _reference(cfg: dict) -> dict:
+    global _REFERENCE, _REFERENCE_TS
+    now = time.monotonic()
+    if _REFERENCE is None or now - _REFERENCE_TS > _REFERENCE_TTL:
+        _REFERENCE = load_reference(
+            _S3,
+            cfg["lake_bucket"],
+            cfg["reference_key"],
+        )
+        _REFERENCE_TS = now
+    return _REFERENCE
+
+
 def handler(event, context):  # noqa: ANN001, ARG001
-    global _S3, _CW
+    global _S3, _CW, _DDB
     cfg = _env()
     if not _authorized(event, cfg):
         return _response(401, {"error": "unauthorized"})
@@ -64,6 +85,8 @@ def handler(event, context):  # noqa: ANN001, ARG001
         _S3 = boto3.client("s3")
     if _CW is None:
         _CW = boto3.client("cloudwatch")
+    if _DDB is None:
+        _DDB = boto3.client("dynamodb")
 
     # 컴포넌트 상태 (실패해도 뷰는 반환)
     try:
@@ -84,6 +107,15 @@ def handler(event, context):  # noqa: ANN001, ARG001
         bronze_s3 = latest_bronze_object(_S3, cfg["lake_bucket"])
     except Exception as exc:  # noqa: BLE001
         bronze_s3 = {"status": "unknown", "error": str(exc)[:200]}
+    try:
+        serving_state = ops_projection.load_serving_state(
+            _DDB,
+            cfg["ddb_table"],
+            cfg["store_id"],
+            reference=_reference(cfg),
+        )
+    except Exception as exc:  # noqa: BLE001
+        serving_state = {"status": "unknown", "error": str(exc)[:200]}
     recon = docs["reconciliation_result"]
     anomalies = docs["data_quality_anomaly"]
     settlements = docs["settlement_history"]
@@ -92,6 +124,7 @@ def handler(event, context):  # noqa: ANN001, ARG001
     body = {
         "components": components,
         "bronze_s3": bronze_s3,
+        "serving_state": serving_state,
         "batch": ops.summarize_batch_runs(processing_runs),
         "reconciliation": ops.summarize_reconciliation(recon),
         "settlement_timeline": ops.build_settlement_timeline(

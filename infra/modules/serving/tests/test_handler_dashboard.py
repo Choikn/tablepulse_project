@@ -144,3 +144,32 @@ def test_dashboard_zeroes_stale_recent_five_minute_count() -> None:
 
     assert result["sales"]["today_order_count"] == 9
     assert result["sales"]["recent_order_count_5m"] == 0
+
+
+def test_dashboard_derives_current_business_day_from_projection_timestamp() -> None:
+    parsed = {
+        "sales": {
+            "today_order_count": 9,
+            "today_sales_amount": 9000,
+            "recent_order_count_5m": 2,
+            "business_day": None,
+            "provisional_updated_at": "2026-09-08T16:00:00Z",
+        },
+        "menus": [],
+        "inventory": [],
+    }
+
+    result = handler_dashboard._dashboard_shell(
+        "STORE-001",
+        parsed,
+        {"store": {}, "menus": {}},
+        datetime(2026, 9, 8, 16, 1, tzinfo=UTC),
+    )
+
+    assert result["sales"] == {
+        "today_order_count": 9,
+        "today_sales_amount": 9000,
+        "recent_order_count_5m": 2,
+        "business_day": "2026-09-09",
+        "updated_at": "2026-09-08T16:00:00Z",
+    }

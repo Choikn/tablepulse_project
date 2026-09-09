@@ -32,6 +32,15 @@ _LOG = logging.getLogger(__name__)
 def _business_day_from_timestamp(value: str | None) -> str | None:
     if not value:
         return None
+    try:
+        return (
+            datetime.fromisoformat(value.replace("Z", "+00:00"))
+            .astimezone(ZoneInfo("Asia/Seoul"))
+            .date()
+            .isoformat()
+        )
+    except (TypeError, ValueError):
+        return None
 
 
 def _is_fresh(value: str | None, now: datetime, max_age_seconds: int) -> bool:
@@ -43,15 +52,6 @@ def _is_fresh(value: str | None, now: datetime, max_age_seconds: int) -> bool:
         return False
     age = (now - updated).total_seconds()
     return 0 <= age <= max_age_seconds
-    try:
-        return (
-            datetime.fromisoformat(value)
-            .astimezone(ZoneInfo("Asia/Seoul"))
-            .date()
-            .isoformat()
-        )
-    except (TypeError, ValueError):
-        return None
 
 
 def _cfg() -> Config:

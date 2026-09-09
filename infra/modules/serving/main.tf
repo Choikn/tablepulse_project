@@ -22,7 +22,9 @@ locals {
   }
 
   ops_env = {
+    STORE_ID               = var.store_id
     LAKE_BUCKET            = var.lake_bucket_name
+    REFERENCE_KEY          = var.reference_s3_key
     REALTIME_TABLE_NAME    = var.realtime_table_name
     API_ID                 = aws_apigatewayv2_api.api.id
     EVENTS_STREAM_NAME     = var.events_stream_name
@@ -136,7 +138,7 @@ data "aws_iam_policy_document" "lambda" {
   statement {
     sid       = "ReadRealtimeProjection"
     effect    = "Allow"
-    actions   = ["dynamodb:Query", "dynamodb:GetItem"]
+    actions   = ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:BatchGetItem"]
     resources = [var.realtime_table_arn, "${var.realtime_table_arn}/index/*"]
   }
 

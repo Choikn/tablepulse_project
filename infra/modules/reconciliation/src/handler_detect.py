@@ -8,8 +8,9 @@ FAIL 이면 키별 anomaly 기록 + Step Functions(Targeted Settlement) 시작.
 from __future__ import annotations
 
 import json
+import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import boto3
 
@@ -18,14 +19,15 @@ from recon.athena import run_query
 from recon.config import Config
 
 _INVENTORY_EVENT_TYPES = ("inventory_consumed", "inventory_received")
+_MANUAL_MODE = "manual_reconciliation"
+_RUN_ID_RE = re.compile(r"recon-demo-[A-Za-z0-9_-]{1,64}")
 
 
 def handler(event, context):  # noqa: ANN001, ARG001
     cfg = Config.from_env()
     now = datetime.now(UTC)
-    w_start = windows.target_window_start(now, cfg.target_lag_minutes)
+    w_start, run_id = _execution_context(event, now, cfg.target_lag_minutes)
     w_end = windows.window_end(w_start)
-    run_id = f"recon-{w_start:%Y%m%dT%H%M}-{uuid.uuid4().hex[:8]}"
 
     athena = boto3.client("athena")
     rows = run_query(
@@ -130,6 +132,38 @@ def handler(event, context):  # noqa: ANN001, ARG001
         ],
         "settlements_started": started,
     }
+
+
+def _execution_context(
+    event: object, now: datetime, target_lag_minutes: int
+) -> tuple[datetime, str]:
+    """Select the scheduled window or an explicitly requested demo window.
+
+    Scheduler events contain no ``mode`` and retain the existing target-lag
+    behavior. The manual form is only reachable through an IAM-authorized
+    direct Lambda invocation and accepts closed, five-minute-aligned windows.
+    """
+    if not isinstance(event, dict) or event.get("mode") != _MANUAL_MODE:
+        window_start = windows.target_window_start(now, target_lag_minutes)
+        return (
+            window_start,
+            f"recon-{window_start:%Y%m%dT%H%M}-{uuid.uuid4().hex[:8]}",
+        )
+
+    raw_window = str(event.get("window_start") or "")
+    raw_run_id = str(event.get("run_id") or "")
+    try:
+        window_start = datetime.fromisoformat(raw_window.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("manual window_start must be an ISO-8601 timestamp") from exc
+    window_start = window_start.astimezone(UTC)
+    if windows.floor_to_window(window_start) != window_start:
+        raise ValueError("manual window_start must be aligned to five minutes")
+    if window_start + timedelta(minutes=5) > now:
+        raise ValueError("manual reconciliation requires a closed window")
+    if not _RUN_ID_RE.fullmatch(raw_run_id):
+        raise ValueError("manual run_id must start with recon-demo-")
+    return window_start, raw_run_id
 
 
 def _anomaly_type(kr: compare.KeyResult) -> str:

@@ -58,6 +58,20 @@ def test_handler_proxies_to_existing_internal_demo_workflow(monkeypatch) -> None
             "items": [{"ingredient_id": "ING-001", "quantity": 10}],
         },
     }
+    body = json.loads(result["body"])
+    assert body["purchase_order_id"] == "PO-1"
+    assert body["purchase_orders"] == [{"purchase_order_id": "PO-1"}]
+
+
+def test_frontend_response_does_not_choose_an_ambiguous_purchase_order() -> None:
+    body = {
+        "purchase_orders": [
+            {"purchase_order_id": "PO-1"},
+            {"purchase_order_id": "PO-2"},
+        ]
+    }
+
+    assert handler_purchase_order._frontend_response(body) == body
 
 
 def test_handler_requires_idempotency_key(monkeypatch) -> None:

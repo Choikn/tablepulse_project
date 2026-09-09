@@ -45,9 +45,12 @@ sequence 2는 운영 이벤트와 동일한 Restaurant Event Contract v1을 사�
 | analytical query | Athena DB `tablepulse_dev_lake`, workgroup `tablepulse-dev-batch` |
 
 정기 실행은 현재 시각에서 20분 전의 닫힌 5분 UTC window를 검사한다. 영상용
-명령은 그 지연을 기다리지 않고 같은 Bronze/DDB source로 mismatch를 확인한 뒤,
-정기 detect가 호출하는 것과 동일한 Targeted Settlement state machine entry point를
-직접 시작한다. `ComputeCorrection` 이후의 recovery path는 정기 실행과 완전히 같다.
+명령은 먼저 DDB sequence를 읽어 seed와 누락 sequence를 결정하고, Flink가 해당
+5분 window와 5분 grace를 닫아 RECON row를 쓸 때까지 기다린다. 이후 동일 Detect
+Lambda를 IAM 직접 호출하되 정확한 닫힌 window를 지정한다. Detect가 anomaly 문서를
+쓰고 Targeted Settlement를 시작하므로 Ops의 Anomaly Tracker와 Settlement Timeline도
+같은 `run_id`로 끝까지 연결된다. EventBridge 호출은 입력이 없으므로 기존 20분 lag
+동작을 그대로 유지한다.
 
 ## 3. One-command demo
 
@@ -110,18 +113,26 @@ REVERIFY: PASS
 RESULT: RECONCILIATION PASS
 ```
 
-State machine에는 운영 계약 그대로 150초 `WaitForFlink`가 있으므로 전체 명령은
-약 3분 걸린다. 데모를 위해 wait 값을 바꾸지 않는다.
+Flink RECON row는 이벤트 수신 후 `5분 window + 5분 grace`에 닫힌다. 새 identity의
+첫 준비를 포함한 전체 명령은 약 12~13분 걸린다. 촬영 직전에 미리 실행하거나 대기
+구간을 편집한다. State machine의 150초 `WaitForFlink`도 운영 계약 그대로 유지한다.
 
 ## 5. Actual dry-run evidence
 
-2026-09-08 dry run:
+2026-09-09 sequence-aware dry run:
 
 ```text
-run_id       recon-demo-20260908T143500KST
-store_id     RECON-DEMO-ONDEMO20260908T143500KST
-ingredient   ING-RECON-ONDEMO20260908T143500KST
-window       2026-09-08T05:35:00Z .. 05:40:00Z
+run_id       recon-demo-sequence-aware-20260909
+store_id     RECON-DEMO-EMOSEQUENCEAWARE20260909
+ingredient   ING-RECON-EMOSEQUENCEAWARE20260909
+window       2026-09-08T18:15:00Z .. 18:20:00Z
+
+FLINK WINDOW
+raw_source_count           1
+accounted_count            1
+max_seen_sequence          1
+last_contiguous_sequence   1
+unresolved_gap_count       0
 
 BEFORE
 Bronze Expected             9500
@@ -135,8 +146,8 @@ SETTLEMENT
 settled_sequence            2
 settled_quantity            9500
 settlement_version          1
-reconciliation_run_id       recon-demo-20260908T143500KST
-Settlement IncomingRecords  1 (2026-09-08T05:39Z)
+reconciliation_run_id       recon-demo-sequence-aware-20260909
+settled_at                  2026-09-08T18:29:15.545299Z
 
 AFTER
 Bronze Expected             9500
@@ -148,18 +159,22 @@ quantity_basis              settled
 Step Functions              SUCCEEDED
 Flink                       RUNNING v18
 ReVerify                    PASS
+Ops anomaly outcome         resolved
+Ops step1/step2/step3       present / present / present
+Ops settlement timeline     APPLIED
 ```
 
 감사 산출물:
 
 ```text
 s3://tablepulse-lake/ops/settlement_history/date=2026-09-08/
-  recon-demo-20260908T143500KST-RECON-DEMO-ONDEMO20260908T143500KST-
-  ING-RECON-ONDEMO20260908T143500KST.jsonl
+  recon-demo-sequence-aware-20260909-RECON-DEMO-EMOSEQUENCEAWARE20260909-
+  ING-RECON-EMOSEQUENCEAWARE20260909.jsonl
 
 s3://tablepulse-lake/ops/reconciliation_result/date=2026-09-08/
-  recon-demo-20260908T143500KST-verify-RECON-DEMO-ONDEMO20260908T143500KST-
-  ING-RECON-ONDEMO20260908T143500KST.jsonl
+  recon-demo-sequence-aware-20260909-verify-
+  RECON-DEMO-EMOSEQUENCEAWARE20260909-
+  ING-RECON-EMOSEQUENCEAWARE20260909.jsonl
 ```
 
 ## 6. What to show in the video
@@ -167,13 +182,16 @@ s3://tablepulse-lake/ops/reconciliation_result/date=2026-09-08/
 30–90초 편집본은 다음 순서로 만든다. Step Functions의 150초 wait는 jump cut한다.
 
 1. 터미널에서 `./scripts/demo-reconcile.sh` 실행.
-2. `Bronze event: STORED`와 `Realtime path: INTENTIONALLY SKIPPED`를 보여준다.
-3. BEFORE의 `9500 / 10000 / MISMATCH DETECTED`를 보여준다.
-4. AWS Step Functions `tablepulse-dev-targeted-settlement`에서
+2. `Sequence preflight`, `Bronze event: STORED`, `Realtime path:
+   INTENTIONALLY SKIPPED`를 보여준다.
+3. Flink window metadata와 BEFORE의 `9500 / 10000 / MISMATCH DETECTED`를 보여준다.
+4. Detect 결과의 `status=FAIL`, `failed_keys`, `settlements_started`를 보여준다.
+5. AWS Step Functions `tablepulse-dev-targeted-settlement`에서
    `ComputeCorrection → WaitForFlink → ReVerify → Resolved`를 보여준다.
-5. Kinesis `tablepulse-settlement-events`의 `IncomingRecords` 1을 보여준다.
-6. terminal의 AFTER `9500 / 9500 / REVERIFY PASS`를 보여준다.
-7. DynamoDB `tablepulse-realtime`에서 isolated inventory row의
+6. Kinesis `tablepulse-settlement-events`의 `IncomingRecords` 1을 보여준다.
+7. terminal의 AFTER `9500 / 9500 / REVERIFY PASS`와 Ops traceability의
+   `Anomaly Tracker outcome=resolved`, `Settlement Timeline=APPLIED`를 보여준다.
+8. DynamoDB `tablepulse-realtime`에서 isolated inventory row의
    `settled_sequence=2`, `settled_quantity=9500`, `quantity_basis=settled`를
    보여준다.
 

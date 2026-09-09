@@ -21,6 +21,21 @@ def _response(status: int, body: object) -> dict:
     }
 
 
+def _frontend_response(body: object) -> object:
+    """Preserve the backend payload and expose the single-approval PO id."""
+    if not isinstance(body, dict):
+        return body
+    purchase_orders = body.get("purchase_orders")
+    if not isinstance(purchase_orders, list) or len(purchase_orders) != 1:
+        return body
+    purchase_order = purchase_orders[0]
+    if not isinstance(purchase_order, dict) or not purchase_order.get(
+        "purchase_order_id"
+    ):
+        return body
+    return {**body, "purchase_order_id": purchase_order["purchase_order_id"]}
+
+
 def handler(event, context):  # noqa: ANN001, ARG001
     route_params = event.get("pathParameters") or {}
     store_id = route_params.get("store_id")
@@ -68,7 +83,7 @@ def handler(event, context):  # noqa: ANN001, ARG001
     try:
         with urlopen(request, timeout=12) as response:  # noqa: S310 - private ALB URL from Terraform
             body = json.loads(response.read().decode("utf-8"))
-            return _response(response.status, body)
+            return _response(response.status, _frontend_response(body))
     except HTTPError as exc:
         try:
             body = json.loads(exc.read().decode("utf-8"))

@@ -14,6 +14,8 @@ import json
 import re
 import sys
 import time
+import urllib.error
+import urllib.request
 import uuid
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
@@ -30,10 +32,8 @@ EVENT_STREAM = "tablepulse-restaurant-events"
 SETTLEMENT_STREAM = "tablepulse-settlement-events"
 REALTIME_TABLE = "tablepulse-realtime"
 FLINK_APPLICATION = "tablepulse-realtime"
-STATE_MACHINE_ARN = (
-    "arn:aws:states:ca-central-1:827913617635:"
-    "stateMachine:tablepulse-dev-targeted-settlement"
-)
+DETECT_FUNCTION = "tablepulse-dev-recon-detect"
+OPS_URL = "https://d2vhgkn5awwm03.cloudfront.net/api/ops/traceability"
 KST = timezone(timedelta(hours=9))
 
 
@@ -148,6 +148,59 @@ def _ddb_item(store_id: str, ingredient_id: str) -> dict[str, object] | None:
     }
 
 
+def _recon_window_item(
+    store_id: str, ingredient_id: str, window_start: datetime
+) -> dict[str, int] | None:
+    response = _client("dynamodb").get_item(
+        TableName=REALTIME_TABLE,
+        Key={
+            "PK": {
+                "S": f"RECON#STORE#{store_id}#INGREDIENT#{ingredient_id}"
+            },
+            "SK": {"S": f"WINDOW#{window_start:%Y-%m-%dT%H:%M}"},
+        },
+        ConsistentRead=True,
+    )
+    item = response.get("Item")
+    if not item:
+        return None
+
+    def number(name: str) -> int:
+        cell = item.get(name, {})
+        return int(cell.get("N", cell.get("S", "0")))
+
+    return {
+        "raw_source_count": number("raw_source_count"),
+        "accounted_count": number("accounted_count"),
+        "max_seen_sequence": number("max_seen_sequence"),
+        "last_contiguous_sequence": number("last_contiguous_sequence"),
+        "unresolved_gap_count": number("unresolved_gap_count"),
+    }
+
+
+def _wait_for_recon_window(
+    store_id: str,
+    ingredient_id: str,
+    window_start: datetime,
+    timeout: int = 720,
+) -> dict[str, int]:
+    deadline = time.monotonic() + timeout
+    last_notice = 0.0
+    while time.monotonic() < deadline:
+        item = _recon_window_item(store_id, ingredient_id, window_start)
+        if item is not None:
+            return item
+        if time.monotonic() - last_notice >= 30:
+            remaining = max(0, int(deadline - time.monotonic()))
+            print(
+                "  waiting for Flink to close the 5-minute window "
+                f"(+5-minute grace; <= {remaining}s)"
+            )
+            last_notice = time.monotonic()
+        time.sleep(5)
+    raise TimeoutError("Flink reconciliation window did not become queryable")
+
+
 def _wait_for_quantity(
     store_id: str,
     ingredient_id: str,
@@ -234,7 +287,7 @@ def _put_seed(event: dict[str, object], store_id: str, ingredient_id: str) -> No
 
 def _put_bronze_only(
     event: dict[str, object], run_id: str, at: datetime
-) -> tuple[str, datetime]:
+) -> dict[str, object]:
     s3 = _client("s3")
     marker_key = f"ops/demo_reconciliation/{run_id}.json"
     try:
@@ -244,7 +297,7 @@ def _put_bronze_only(
             raise
     else:
         marker = json.loads(marker_response["Body"].read())
-        return marker["bronze_key"], datetime.fromisoformat(marker["event_at"])
+        return marker
 
     kst = at.astimezone(KST)
     key = (
@@ -264,15 +317,44 @@ def _put_bronze_only(
             ContentType="application/x-ndjson",
             Metadata={"tablepulse-demo": "realtime-loss"},
         )
+    marker: dict[str, object] = {
+        "run_id": run_id,
+        "bronze_key": key,
+        "event_at": at.isoformat(),
+        "window_start": _window(at)[0].isoformat(),
+        "event_id": event["event_id"],
+        "inventory_sequence": event["data"]["inventory_sequence"],
+        "expected_quantity": event["data"]["remaining_quantity"],
+    }
     s3.put_object(
         Bucket=LAKE_BUCKET,
         Key=marker_key,
-        Body=json.dumps(
-            {"run_id": run_id, "bronze_key": key, "event_at": at.isoformat()}
-        ).encode(),
+        Body=json.dumps(marker).encode(),
         ContentType="application/json",
     )
-    return key, at
+    return marker
+
+
+def _save_marker(run_id: str, marker: dict[str, object]) -> None:
+    _client("s3").put_object(
+        Bucket=LAKE_BUCKET,
+        Key=f"ops/demo_reconciliation/{run_id}.json",
+        Body=json.dumps(marker).encode(),
+        ContentType="application/json",
+    )
+
+
+def _load_marker(run_id: str) -> dict[str, object] | None:
+    try:
+        response = _client("s3").get_object(
+            Bucket=LAKE_BUCKET,
+            Key=f"ops/demo_reconciliation/{run_id}.json",
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey"}:
+            return None
+        raise
+    return json.loads(response["Body"].read())
 
 
 def _latest_iterator() -> tuple[object, str]:
@@ -301,40 +383,24 @@ def _wait_settlement(kinesis, iterator: str, store_id: str, timeout: int = 90):
     raise TimeoutError("settlement record was not observed within 90s")
 
 
-def _start_execution(
+def _invoke_detect(
     run_id: str,
-    store_id: str,
-    ingredient_id: str,
     window_start: datetime,
-    window_end: datetime,
-) -> str:
-    sfn = _client("stepfunctions")
-    name = re.sub(r"[^A-Za-z0-9_-]", "_", run_id)[:80]
+) -> dict[str, object]:
     payload = {
+        "mode": "manual_reconciliation",
         "run_id": run_id,
-        "store_id": store_id,
-        "ingredient_id": ingredient_id,
         "window_start": window_start.isoformat(),
-        "window_end": window_end.isoformat(),
-        "safe_cutoff_hint": 1,
-        "reasons": ["demo_bronze_event_missing_from_realtime"],
     }
-    try:
-        response = sfn.start_execution(
-            stateMachineArn=STATE_MACHINE_ARN,
-            name=name,
-            input=json.dumps(payload),
-        )
-        return response["executionArn"]
-    except ClientError as exc:
-        if exc.response.get("Error", {}).get("Code") != "ExecutionAlreadyExists":
-            raise
-        return STATE_MACHINE_ARN.replace(":stateMachine:", ":execution:") + f":{name}"
-
-
-def _execution_arn(run_id: str) -> str:
-    name = re.sub(r"[^A-Za-z0-9_-]", "_", run_id)[:80]
-    return STATE_MACHINE_ARN.replace(":stateMachine:", ":execution:") + f":{name}"
+    response = _client("lambda").invoke(
+        FunctionName=DETECT_FUNCTION,
+        InvocationType="RequestResponse",
+        Payload=json.dumps(payload).encode(),
+    )
+    result = json.loads(response["Payload"].read())
+    if response.get("FunctionError"):
+        raise RuntimeError(f"Detect Lambda failed: {result}")
+    return result
 
 
 def _wait_execution(execution_arn: str, timeout: int = 360) -> dict[str, object]:
@@ -351,6 +417,48 @@ def _wait_execution(execution_arn: str, timeout: int = 360) -> dict[str, object]
             )
         time.sleep(5)
     raise TimeoutError(f"Step Functions execution exceeded {timeout}s")
+
+
+def _ops_recovery(run_id: str) -> tuple[dict | None, dict | None]:
+    try:
+        with urllib.request.urlopen(OPS_URL, timeout=35) as response:
+            payload = json.loads(response.read())
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        return None, None
+    recovery = next(
+        (
+            row
+            for row in payload.get("anomaly_recoveries", [])
+            if row.get("run_id") == run_id
+        ),
+        None,
+    )
+    timeline = next(
+        (
+            row
+            for row in payload.get("settlement_timeline", [])
+            if row.get("run_id") == run_id
+        ),
+        None,
+    )
+    return recovery, timeline
+
+
+def _wait_for_ops_recovery(
+    run_id: str, timeout: int = 120
+) -> tuple[dict, dict]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        recovery, timeline = _ops_recovery(run_id)
+        if (
+            recovery
+            and timeline
+            and recovery.get("outcome") == "resolved"
+            and timeline.get("status") == "APPLIED"
+        ):
+            return recovery, timeline
+        time.sleep(5)
+    raise TimeoutError(f"Ops traceability did not show resolved run {run_id}")
 
 
 def _print_state(label: str, expected: Decimal, item: dict[str, object]) -> None:
@@ -371,47 +479,79 @@ def run(run_id: str) -> int:
     event_ns = uuid.uuid5(uuid.NAMESPACE_URL, f"tablepulse:{run_id}")
     seed_id = str(uuid.uuid5(event_ns, "seed"))
     lost_id = str(uuid.uuid5(event_ns, "lost"))
-    now = datetime.now(UTC)
-    window_start, window_end = _window(now)
+    marker = _load_marker(run_id)
+    existing = _ddb_item(store_id, ingredient_id)
 
-    seed = _event(
-        run_id=run_id,
-        event_id=seed_id,
-        event_type="inventory_received",
-        store_id=store_id,
-        ingredient_id=ingredient_id,
-        sequence=1,
-        remaining="10000",
-        at=now,
-    )
-    lost = _event(
-        run_id=run_id,
-        event_id=lost_id,
-        event_type="inventory_consumed",
-        store_id=store_id,
-        ingredient_id=ingredient_id,
-        sequence=2,
-        remaining="9500",
-        at=now + timedelta(milliseconds=1),
-    )
+    if marker is None:
+        now = datetime.now(UTC)
+        window_start, window_end = _window(now)
+        if existing is None:
+            base_sequence = 0
+            base_quantity = Decimal(0)
+        else:
+            base_sequence = int(existing["last_applied_sequence"] or 0)
+            base_quantity = Decimal(str(existing["current_quantity_projection"]))
+        seed_sequence = base_sequence + 1
+        seed_quantity = Decimal(10000) if existing is None else base_quantity
+        lost_sequence = seed_sequence + 1
+        expected = seed_quantity - Decimal(500)
+    else:
+        event_at = datetime.fromisoformat(str(marker["event_at"]))
+        window_start = datetime.fromisoformat(str(marker["window_start"]))
+        window_end = window_start + timedelta(minutes=5)
+        seed_sequence = int(marker.get("seed_sequence", 1))
+        seed_quantity = Decimal(str(marker.get("seed_quantity", "10000")))
+        lost_sequence = int(marker["inventory_sequence"])
+        expected = Decimal(str(marker["expected_quantity"]))
+        now = event_at
 
     print("TABLEPULSE RECONCILIATION DEMO")
     print(f"RUN_ID     {run_id}")
     print(f"STORE      {store_id}")
     print(f"INGREDIENT {ingredient_id}")
     print(f"WINDOW     {_iso(window_start)} .. {_iso(window_end)}")
+    print("\n[0/5] Sequence preflight")
+    print(f"Current state          : {existing or 'EMPTY'}")
+    print(f"Seed sequence          : {seed_sequence}")
+    print(f"Missing sequence       : {lost_sequence}")
+    print(f"Expected after recovery: {expected}")
 
-    existing = _ddb_item(store_id, ingredient_id)
     if existing is None:
-        print("\n[1/4] Publishing sequence 1 through normal realtime Kinesis...")
+        print("\n[1/5] Publishing seed through normal realtime Kinesis...")
+        seed = _event(
+            run_id=run_id,
+            event_id=seed_id,
+            event_type="inventory_received",
+            store_id=store_id,
+            ingredient_id=ingredient_id,
+            sequence=seed_sequence,
+            remaining=str(seed_quantity),
+            at=now,
+        )
         _put_seed(seed, store_id, ingredient_id)
-        before = _wait_for_quantity(store_id, ingredient_id, Decimal(10000))
+        before = _wait_for_quantity(store_id, ingredient_id, seed_quantity)
     else:
         before = existing
-        print("\n[1/4] Existing isolated seed found; publish skipped.")
+        print("\n[1/5] Existing isolated seed found; publish skipped.")
 
-    print("Injecting sequence 2 as a bounded Bronze-only delivery...")
-    bronze_key, bronze_at = _put_bronze_only(lost, run_id, now)
+    if marker is None:
+        lost = _event(
+            run_id=run_id,
+            event_id=lost_id,
+            event_type="inventory_consumed",
+            store_id=store_id,
+            ingredient_id=ingredient_id,
+            sequence=lost_sequence,
+            remaining=str(expected),
+            at=now + timedelta(milliseconds=1),
+        )
+        print(f"Injecting sequence {lost_sequence} as Bronze-only delivery...")
+        marker = _put_bronze_only(lost, run_id, now + timedelta(milliseconds=1))
+        marker["seed_sequence"] = seed_sequence
+        marker["seed_quantity"] = str(seed_quantity)
+        _save_marker(run_id, marker)
+    bronze_key = str(marker["bronze_key"])
+    bronze_at = datetime.fromisoformat(str(marker["event_at"]))
     print(f"Bronze event : STORED s3://{LAKE_BUCKET}/{bronze_key}")
     print("Realtime path: INTENTIONALLY SKIPPED")
 
@@ -423,41 +563,58 @@ def run(run_id: str) -> int:
     if target is None:
         raise RuntimeError("Bronze-only event is not visible through Athena")
     expected = Decimal(target["remaining_quantity"])
+
+    print("Waiting for the matching Flink reconciliation window...")
+    recon_window = _wait_for_recon_window(
+        store_id, ingredient_id, window_start
+    )
+    print(f"Flink window metadata: {json.dumps(recon_window)}")
+    if recon_window["max_seen_sequence"] < seed_sequence:
+        raise RuntimeError("Flink window does not include the seed sequence")
+    before = _ddb_item(store_id, ingredient_id)
+    if before is None:
+        raise RuntimeError("inventory projection disappeared before reconciliation")
     _print_state("BEFORE RECONCILIATION", expected, before)
     if Decimal(str(before["current_quantity_projection"])) == expected:
-        execution_arn = _execution_arn(run_id)
-        try:
+        execution_arn = marker.get("execution_arn")
+        if execution_arn:
             previous = _client("stepfunctions").describe_execution(
-                executionArn=execution_arn
+                executionArn=str(execution_arn)
             )
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") != "ExecutionDoesNotExist":
-                raise
-        else:
             if previous["status"] == "SUCCEEDED":
+                recovery, timeline = _wait_for_ops_recovery(run_id)
                 print("STATUS: ALREADY RECONCILED")
                 print(f"Execution: {execution_arn}")
+                print(f"Ops anomaly outcome: {recovery['outcome']}")
+                print(f"Ops settlement status: {timeline['status']}")
                 print("REVERIFY: PASS (idempotent retry; no event republished)")
                 return 0
         raise RuntimeError("failure injection did not create a mismatch")
     print("STATUS: MISMATCH DETECTED")
     print(f"Athena query: {query_id}")
 
-    print("\n[2/4] Starting existing targeted-settlement state machine...")
+    print("\n[2/5] Invoking the scheduled Detect Lambda for this exact window...")
     kinesis, iterator = _latest_iterator()
-    execution_arn = _start_execution(
-        run_id,
-        store_id,
-        ingredient_id,
-        window_start,
-        window_end,
-    )
+    detect = _invoke_detect(run_id, window_start)
+    print(f"Detect result: {json.dumps(detect, ensure_ascii=False)}")
+    if detect.get("status") != "FAIL":
+        raise RuntimeError(f"Detect did not report FAIL: {detect}")
+    failed_key = f"{store_id}/{ingredient_id}"
+    if failed_key not in detect.get("failed_keys", []):
+        raise RuntimeError(f"Detect did not identify {failed_key}")
+    executions = detect.get("settlements_started", [])
+    if len(executions) != 1:
+        raise RuntimeError(f"Detect started {len(executions)} settlements")
+    execution_arn = str(executions[0])
+    marker["execution_arn"] = execution_arn
+    marker["detect_result"] = detect
+    _save_marker(run_id, marker)
     print(f"Execution: {execution_arn}")
     settlement = _wait_settlement(kinesis, iterator, store_id)
     print("Settlement published:")
     print(json.dumps(settlement, indent=2, ensure_ascii=False))
 
-    print("\n[3/4] Waiting for Flink application and ReVerify...")
+    print("\n[3/5] Waiting for Flink application and ReVerify...")
     execution = _wait_execution(execution_arn)
     after = _wait_for_quantity(store_id, ingredient_id, expected)
     flink = _client("kinesisanalyticsv2").describe_application(
@@ -468,7 +625,7 @@ def run(run_id: str) -> int:
         f"Flink: {flink['ApplicationStatus']} v{flink['ApplicationVersionId']}"
     )
 
-    print("\n[4/4] ReVerify")
+    print("\n[4/5] ReVerify")
     query_after, rows_after = _bronze_rows(store_id, ingredient_id, bronze_at)
     expected_after = max(
         rows_after,
@@ -484,8 +641,19 @@ def run(run_id: str) -> int:
     )
     print(f"Athena query: {query_after}")
     print(f"REVERIFY: {'PASS' if resolved else 'FAIL'}")
+    if not resolved:
+        print("RESULT: RECONCILIATION FAIL")
+        return 1
+
+    print("\n[5/5] Ops traceability")
+    recovery, timeline = _wait_for_ops_recovery(run_id)
+    print(f"Anomaly Tracker outcome : {recovery['outcome']}")
+    print(f"Step 1 detect           : {recovery['step1_detect'] is not None}")
+    print(f"Step 2 correction       : {recovery['step2_compute_correction'] is not None}")
+    print(f"Step 3 apply/reverify   : {recovery['step3_apply'] is not None}")
+    print(f"Settlement Timeline     : {timeline['status']}")
     print(f"RESULT: {'RECONCILIATION PASS' if resolved else 'RECONCILIATION FAIL'}")
-    return 0 if resolved else 1
+    return 0
 
 
 def main() -> int:
