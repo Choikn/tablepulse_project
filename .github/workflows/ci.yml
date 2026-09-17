@@ -101,7 +101,7 @@ jobs:
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-            - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+            - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4
               with:
                   version: "latest"
 
@@ -124,7 +124,7 @@ jobs:
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-            - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v3 (latest v3.x)
+            - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v3 (latest v3.x)
               with:
                   version: "latest"
 
@@ -150,7 +150,7 @@ jobs:
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-            - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+            - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4
               with:
                   version: "latest"
 
@@ -224,7 +224,7 @@ jobs:
 
             - name: Configure AWS credentials
               if: steps.gate.outputs.run == 'true'
-              uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
+              uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c
               with:
                   role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}
                   aws-region: ${{ env.AWS_REGION }}
